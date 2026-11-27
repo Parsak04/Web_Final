@@ -34,6 +34,7 @@ import {
   Shield,
   Lock,
   Save,
+  CheckCheck,
 } from 'lucide-react';
 
 // ==========================================
@@ -424,6 +425,64 @@ useEffect(() => {
   });
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
   const [settingsFeedback, setSettingsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Mobil Menü Çekmecesi State'i
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // Bildirim Merkezi State'leri
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState([
+    {
+      id: 1,
+      badge: 'SINAV' as const,
+      schedule: 'Cumartesi • 09:30',
+      title: 'Hafta Sonu Türkiye Geneli TYT Deneme Sınavı',
+      message:
+        'Tüm 12. sınıf ve mezun gruplarımızın en geç saat 09:15’te kimlikleriyle birlikte sınav salonlarında hazır bulunmaları gerekmektedir.',
+      time: '15 dk önce',
+      type: 'exam' as 'exam' | 'guidance' | 'announcement',
+      targetTab: 'exams' as const,
+      read: false,
+    },
+    {
+      id: 2,
+      badge: 'ETÜT' as const,
+      schedule: 'Pazartesi • 16:30',
+      title: 'Matematik & Geometri Ek Soru Çözüm Etüdü',
+      message:
+        'Fonksiyonlar ve Üçgenler konularında eksiği olan öğrencilerimiz 3. kat etüt salonuna isim yazdırabilir.',
+      time: '2 saat önce',
+      type: 'announcement' as 'exam' | 'guidance' | 'announcement',
+      targetTab: 'analysis' as const,
+      read: false,
+    },
+    {
+      id: 3,
+      badge: 'REHBERLİK' as const,
+      schedule: 'Çarşamba • 14:00',
+      title: 'Birebir Rehberlik ve Net Takip Görüşmeleri',
+      message:
+        'Son 4 denemenin net analizine göre haftalık çalışma programı güncellemesi yapılacaktır.',
+      time: 'Dün',
+      type: 'guidance' as 'exam' | 'guidance' | 'announcement',
+      targetTab: 'analysis' as const,
+      read: false,
+    },
+  ]);
+
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+
+  const handleMarkAllRead = () => {
+    setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
+  };
+
+  const handleNotificationClick = (notif: (typeof notifications)[number]) => {
+    setNotifications((prev) =>
+      prev.map((item) => (item.id === notif.id ? { ...item, read: true } : item))
+    );
+    setActiveTab(notif.targetTab);
+    setIsNotifOpen(false);
+  };
 
   // Canlı YKS Geri Sayım State'i
   const [yksCountdown, setYksCountdown] = useState({
@@ -1029,15 +1088,95 @@ useEffect(() => {
               {currentUser.grade} • {currentUser.track}
             </span>
             
-
+            
+            {/* Bildirim Merkezi */}
+          <div className="relative">
             <button
-              onClick={() => setActiveTab('dashboard')}
-              className="relative p-2 rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:bg-slate-800 transition"
-              title="Duyurular"
+              type="button"
+              onClick={() => setIsNotifOpen((prev) => !prev)}
+              className="relative p-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              title="Bildirimler"
             >
-              <Bell className="w-5 h-5" />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500" />
+              <Bell className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  {unreadNotifCount}
+                </span>
+              )}
             </button>
+
+            {isNotifOpen && (
+              <>
+                {/* Dışarı tıklayınca kapatma katmanı */}
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setIsNotifOpen(false)}
+                />
+
+                {/* Açılır Bildirim Kutusu */}
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 z-40 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        Bildirimler
+                      </span>
+                      {unreadNotifCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                          {unreadNotifCount} yeni
+                        </span>
+                      )}
+                    </div>
+                    {unreadNotifCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllRead}
+                        className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        Tümünü okundu yap
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {notifications.length === 0 ? (
+                      <p className="p-6 text-center text-xs text-slate-400">
+                        Henüz bildirimin bulunmuyor.
+                      </p>
+                    ) : (
+                      notifications.map((notif) => (
+                        <button
+                          key={notif.id}
+                          type="button"
+                          onClick={() => handleNotificationClick(notif)}
+                          className={`w-full text-left p-3.5 transition flex items-start gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
+                            !notif.read ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                          }`}
+                        >
+                          <span
+                            className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                              !notif.read ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                              {notif.title}
+                            </p>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">
+                              {notif.message}
+                            </p>
+                            <span className="text-[10px] text-slate-400 mt-1 block">
+                              {notif.time}
+                            </span>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
 
             <button
               onClick={() => setDarkMode(!darkMode)}
@@ -1202,40 +1341,70 @@ useEffect(() => {
                   </div>
                 </div>
 
-                {/* Kurum Duyuruları */}
+                {/* Kurum Duyuruları (Bildirim Sistemiyle Senkron) */}
                 <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
                   <div>
                     <div className="flex items-center justify-between mb-4">
-                      <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Kurum Duyuruları</h2>
-                      <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 px-2.5 py-0.5 rounded-full">
-                        {ANNOUNCEMENTS.length} Yeni
-                      </span>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        Kurum Duyuruları
+                      </h3>
+                      {unreadNotifCount > 0 ? (
+                        <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                          {unreadNotifCount} Yeni
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                          Tümü Okundu
+                        </span>
+                      )}
                     </div>
 
                     <div className="space-y-3">
-                      {ANNOUNCEMENTS.map((ann) => (
-                        <div
-                          key={ann.id}
-                          className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/60 hover:border-indigo-200 transition"
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <span
-                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-md ${
-                                ann.category === 'Sınav'
-                                  ? 'bg-rose-100 text-rose-700'
-                                  : ann.category === 'Etüt'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-indigo-100 text-indigo-700'
-                              }`}
-                            >
-                              {ann.category}
-                            </span>
-                            <span className="text-[11px] text-slate-400">{ann.date}</span>
-                          </div>
-                          <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">{ann.title}</h3>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">{ann.content}</p>
-                        </div>
-                      ))}
+                      {notifications.map((item) => {
+                        const badgeStyle =
+                          item.badge === 'SINAV'
+                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-400'
+                            : item.badge === 'ETÜT'
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-400'
+                            : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-400';
+
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleNotificationClick(item)}
+                            className={`w-full text-left p-4 rounded-xl border transition group ${
+                              !item.read
+                                ? 'bg-slate-50/90 dark:bg-slate-950 border-indigo-200/80 dark:border-indigo-900/60 hover:border-indigo-400'
+                                : 'bg-slate-50/40 dark:bg-slate-950/50 border-slate-100 dark:border-slate-800 opacity-75 hover:opacity-100'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1.5">
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${badgeStyle}`}>
+                                  {item.badge}
+                                </span>
+                                {!item.read && (
+                                  <span
+                                    className="w-2 h-2 rounded-full bg-indigo-600"
+                                    title="Okunmadı"
+                                  />
+                                )}
+                              </div>
+                              <span className="text-[11px] font-medium text-slate-400">
+                                {item.schedule}
+                              </span>
+                            </div>
+
+                            <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
+                              {item.title}
+                            </h4>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                              {item.message}
+                            </p>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
