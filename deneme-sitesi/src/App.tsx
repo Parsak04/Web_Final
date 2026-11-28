@@ -37,6 +37,8 @@ import {
   CheckCheck,
 } from 'lucide-react';
 
+import TeacherPanel, { type PortalNotification } from './components/TeacherPanel';
+
 // ==========================================
 // 1. TYPESCRIPT VERİ MODELLERİ (INTERFACES)
 // ==========================================
@@ -266,32 +268,6 @@ const TOPIC_ANALYSES: TopicAnalysis[] = [
   { id: 't8', subject: 'Biyoloji', topic: 'Hücre Bölünmeleri ve Kalıtım', totalQuestions: 12, correct: 10, wrong: 1, empty: 1, riskLevel: 'İyi' },
 ];
 
-const ANNOUNCEMENTS: Announcement[] = [
-  {
-    id: 'a1',
-    title: 'Hafta Sonu Türkiye Geneli TYT Deneme Sınavı',
-    date: 'Cumartesi • 09:30',
-    category: 'Sınav',
-    content: 'Tüm 12. sınıf ve mezun gruplarımızın en geç saat 09:15’te kimlikleriyle birlikte sınav salonlarında hazır bulunmaları gerekmektedir.',
-    isImportant: true,
-  },
-  {
-    id: 'a2',
-    title: 'Matematik & Geometri Ek Soru Çözüm Etüdü',
-    date: 'Pazartesi • 16:30',
-    category: 'Etüt',
-    content: 'Fonksiyonlar ve Üçgenler konularında eksiği olan öğrencilerimiz 3. kat etüt salonuna isim yazdırabilir.',
-    isImportant: false,
-  },
-  {
-    id: 'a3',
-    title: 'Birebir Rehberlik ve Net Takip Görüşmeleri',
-    date: 'Çarşamba • 14:00',
-    category: 'Rehberlik',
-    content: 'Son 4 denemenin net analizine göre haftalık çalışma programı güncellemesi yapılacaktır.',
-    isImportant: false,
-  },
-];
 
 // ==========================================
 // 3. ANA UYGULAMA BİLEŞENİ (APP)
@@ -380,6 +356,56 @@ useEffect(() => {
 
   // Kimlik Doğrulama (Auth) State'leri
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  // Öğretmen Oturumu & Rol Seçimi State'leri
+  const [teacherUser, setTeacherUser] = useState<{
+    fullName: string;
+    branch: string;
+    email: string;
+  } | null>(null);
+  const [loginRole, setLoginRole] = useState<'student' | 'teacher'>('student');
+
+  // Dinamik Sınav Listesi (Öğretmen eklediğinde öğrenci paneli anında güncellenir)
+  const [exams, setExams] = useState<ExamResult[]>(MOCK_EXAMS);
+
+  const handleAddExam = (newExam: ExamResult) => {
+    setExams((prev) => [newExam, ...prev]);
+  };
+
+  const handlePublishAnnouncement = (item: {
+  badge: 'SINAV' | 'ETÜT' | 'REHBERLİK' | 'GENEL';
+  schedule: string;
+  title: string;
+  message: string;
+  targetTab: 'exams' | 'analysis';
+  }) => {
+    setNotifications((prev) => [
+      {
+        id: Date.now(),
+        badge: item.badge,
+        schedule: item.schedule,
+        title: item.title,
+        message: item.message,
+        time: 'Az önce',
+        type: item.badge === 'SINAV' ? 'exam' : item.badge === 'REHBERLİK' ? 'guidance' : 'announcement',
+        targetTab: item.targetTab,
+        read: false,
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleDeleteAnnouncement = (id: number) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleDemoTeacherLogin = () => {
+    setAuthError('');
+    setTeacherUser({
+      fullName: 'Selim Karahan',
+      branch: 'Matematik & Rehberlik Koordinatörü',
+      email: 'ogretmen@hedefakademi.edu.tr',
+    });
+  };
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
 
   // Giriş & Kayıt Form State'leri
@@ -440,12 +466,10 @@ useEffect(() => {
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
   const [settingsFeedback, setSettingsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Mobil Menü Çekmecesi State'i
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-
   // Bildirim Merkezi State'leri
   const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState([
+  
+  const [notifications, setNotifications] = useState<PortalNotification[]>([
     {
       id: 1,
       badge: 'SINAV' as const,
@@ -600,6 +624,15 @@ useEffect(() => {
       .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
       .join(' ');
 
+    if (loginRole === 'teacher') {
+      setTeacherUser({
+        fullName: formattedName || 'Öğretmen Kullanıcı',
+        branch: 'Kurum Öğretmeni',
+        email: loginEmail.trim(),
+      });
+      return;
+    }
+
     setCurrentUser({
       id: 'student-1',
       fullName: formattedName || 'Öğrenci Kullanıcı',
@@ -700,6 +733,27 @@ useEffect(() => {
   const deleteTask = (id: string) => {
     setStudyTasks((prev) => prev.filter((t) => t.id !== id));
   };
+
+  // Öğretmen oturumu açıksa doğrudan Öğretmen Panelini göster
+ if (teacherUser) {
+  return (
+    <TeacherPanel
+      teacherName={teacherUser.fullName}
+      teacherBranch={teacherUser.branch}
+      teacherEmail={teacherUser.email}
+      onUpdateTeacher={(updated) => setTeacherUser(updated)}
+      yksCountdown={yksCountdown}
+      darkMode={darkMode}
+      setDarkMode={setDarkMode}
+      onLogout={() => setTeacherUser(null)}
+      exams={exams}
+      onAddExam={handleAddExam}
+      notifications={notifications}
+      onPublishAnnouncement={handlePublishAnnouncement}
+      onDeleteAnnouncement={handleDeleteAnnouncement}
+    />
+  );
+}
 
   // ==========================================
   // 4. GİRİŞ & KAYIT EKRANI (AUTH VIEW)
@@ -824,57 +878,116 @@ useEffect(() => {
 
             {authMode === 'login' ? (
               <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <div>
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Öğrenci Girişi</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Kurum e-posta adresiniz veya öğrenci numaranızla giriş yapın.</p>
+                {/* Rol Seçici: Öğrenci / Öğretmen */}
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginRole('student');
+                      setLoginEmail('ogrenci@hedefakademi.edu.tr');
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      loginRole === 'student'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    Öğrenci
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginRole('teacher');
+                      setLoginEmail('ogretmen@hedefakademi.edu.tr');
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      loginRole === 'teacher'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    Öğretmen / Yönetici
+                  </button>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">E-posta Adresi</label>
+                  <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                    {loginRole === 'teacher' ? 'Öğretmen & Yönetici Girişi' : 'Öğrenci Girişi'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    {loginRole === 'teacher'
+                      ? 'Optik sonuç yüklemek ve kurum duyurularını yönetmek için giriş yapın.'
+                      : 'Kurum e-posta adresiniz veya öğrenci numaranızla giriş yapın.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    E-posta Adresi
+                  </label>
                   <input
                     type="email"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="ornek@ogrenci.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    placeholder={loginRole === 'teacher' ? 'ogretmen@hedefakademi.edu.tr' : 'ornek@ogrenci.com'}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Şifre</label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Şifre
+                  </label>
                   <input
                     type="password"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm transition shadow-sm shadow-indigo-200"
+                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-sm transition shadow-sm ${
+                    loginRole === 'teacher'
+                      ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200 dark:shadow-none'
+                      : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200 dark:shadow-none'
+                  }`}
                 >
-                  Portala Giriş Yap
+                  {loginRole === 'teacher' ? 'Yönetim Paneline Giriş Yap' : 'Portala Giriş Yap'}
                 </button>
 
                 <div className="relative my-5">
                   <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-slate-200" />
+                    <div className="w-full border-t border-slate-200 dark:border-slate-800" />
                   </div>
                   <div className="relative flex justify-center text-xs">
                     <span className="bg-white dark:bg-slate-900 px-3 text-slate-400">veya hızlı inceleme için</span>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDemoLogin}
-                  className="w-full py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold rounded-xl text-sm transition flex items-center justify-center gap-2"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  Tek Tıkla Demo Öğrenci Girişi
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleDemoLogin}
+                    className="w-full py-2.5 px-3 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    Demo Öğrenci
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDemoTeacherLogin}
+                    className="w-full py-2.5 px-3 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5"
+                  >
+                    <Shield className="w-3.5 h-3.5 shrink-0" />
+                    Demo Öğretmen
+                  </button>
+                </div>
               </form>
             ) : (
               <form onSubmit={handleRegisterSubmit} className="space-y-4">
@@ -962,8 +1075,8 @@ useEffect(() => {
   // ==========================================
   // 5. ÖĞRENCİ PORTALI ANA DÜZENİ (LAYOUT)
   // ==========================================
-  const latestExam = MOCK_EXAMS[0];
-  const netDiff = +(MOCK_EXAMS[0].totalNet - MOCK_EXAMS[1].totalNet).toFixed(2);
+  const latestExam = exams[0];
+  const netDiff = exams.length > 1 ? +(exams[0].totalNet - exams[1].totalNet).toFixed(2) : 0;
   const targetPercentage = Math.min(100, Math.round((latestExam.totalNet / currentUser.targetNet) * 100));
 
   const navItems: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [ 
@@ -2277,7 +2390,7 @@ useEffect(() => {
               </div>
 
               {selectedExamModal.questions.length === 0 ? (
-                <div className="p-8 text-center rounded-xl bg-sla50te- border border-slate-200/70 text-xs text-slate-500 dark:text-slate-400">
+                <div className="p-8 text-center rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 text-xs text-slate-500 dark:text-slate-400">
                   Bu sınav için örnek soru dökümü henüz yüklenmemiş. <strong>Deneme #12</strong> veya{' '}
                   <strong>Deneme #11</strong> kartından detaylı optik dökümünü inceleyebilirsiniz.
                 </div>
