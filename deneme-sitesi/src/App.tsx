@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 
 import TeacherPanel, { type PortalNotification } from './components/TeacherPanel';
+import { authService, type AuthUser } from './services/api';
 
 // ==========================================
 // 1. TYPESCRIPT VERİ MODELLERİ (INTERFACES)
@@ -45,7 +46,7 @@ import TeacherPanel, { type PortalNotification } from './components/TeacherPanel
 
 export type StudentGrade = '11. Sınıf' | '12. Sınıf' | 'Mezun';
 export type StudentTrack = 'Sayısal' | 'Eşit Ağırlık' | 'Sözel' | 'Dil';
-export type ActiveTab = 'dashboard' | 'exams' | 'leaderboard' | 'analysis' | 'Settings';
+  export type ActiveTab = 'dashboard' | 'exams' | 'leaderboard' | 'analysis' | 'guidance' | 'Settings';
 
 export interface UserProfile {
   id: string;
@@ -53,6 +54,7 @@ export interface UserProfile {
   email: string;
   grade: StudentGrade;
   track: StudentTrack;
+  classroom: string;
   studentNumber: string;
   targetNet: number;
   phone?: string;
@@ -278,6 +280,15 @@ export default function App() {
   return localStorage.getItem('theme') === 'dark';
   });
 
+  const [settingsSaved, setSettingsSaved] = useState(false);
+  const [passwordSaved, setPasswordSaved] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const triggerToast = (text: string, type: 'success' | 'error' = 'success') => {
+    setToast({ type, text });
+    setTimeout(() => setToast(null), 4000);
+  };
+
 useEffect(() => {
   const root = document.documentElement;
   if (darkMode) {
@@ -356,13 +367,27 @@ useEffect(() => {
 
   // Kimlik Doğrulama (Auth) State'leri
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  // Öğretmen Oturumu & Rol Seçimi State'leri
   const [teacherUser, setTeacherUser] = useState<{
     fullName: string;
     branch: string;
     email: string;
   } | null>(null);
   const [loginRole, setLoginRole] = useState<'student' | 'teacher'>('student');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authLoading, setAuthLoading] = useState(false);
+
+  // Giriş & Kayıt Form State'leri (DbSeeder'daki gerçek SQL Server hesaplarıyla uyumlu)
+  const [loginEmail, setLoginEmail] = useState('muhammed@ogrenci.com');
+  const [loginPassword, setLoginPassword] = useState('123456');
+  const [regFullName, setRegFullName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regStudentNumber, setRegStudentNumber] = useState('');
+  const [regGrade, setRegGrade] = useState<StudentGrade>('12. Sınıf');
+  const [regClassroomLetter, setRegClassroomLetter] = useState<'A' | 'B' | 'C' | 'D' | 'E' | 'G' | 'H'>('A');
+  const [regTrack, setRegTrack] = useState<StudentTrack>('Sayısal');
+  const [regBranch, setRegBranch] = useState('Matematik');
+  const [authError, setAuthError] = useState('');
 
   // Dinamik Sınav Listesi (Öğretmen eklediğinde öğrenci paneli anında güncellenir)
   const [exams, setExams] = useState<ExamResult[]>(MOCK_EXAMS);
@@ -372,11 +397,11 @@ useEffect(() => {
   };
 
   const handlePublishAnnouncement = (item: {
-  badge: 'SINAV' | 'ETÜT' | 'REHBERLİK' | 'GENEL';
-  schedule: string;
-  title: string;
-  message: string;
-  targetTab: 'exams' | 'analysis';
+    badge: 'SINAV' | 'ETÜT' | 'REHBERLİK' | 'GENEL';
+    schedule: string;
+    title: string;
+    message: string;
+    targetTab: 'exams' | 'analysis' | 'guidance';
   }) => {
     setNotifications((prev) => [
       {
@@ -398,25 +423,45 @@ useEffect(() => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
   };
 
-  const handleDemoTeacherLogin = () => {
-    setAuthError('');
-    setTeacherUser({
-      fullName: 'Selim Karahan',
-      branch: 'Matematik & Rehberlik Koordinatörü',
-      email: 'ogretmen@hedefakademi.edu.tr',
-    });
-  };
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  // API'den gelen AuthUser verisini React öğrenci/öğretmen state'ine aktaran yardımcı fonksiyon
+  const applyAuthenticatedUser = (user: AuthUser) => {
+    if (user.role === 'Teacher') {
+      setCurrentUser(null);
+      setTeacherUser({
+        fullName: user.fullName,
+        branch: user.branch || 'Kurum Öğretmeni',
+        email: user.email,
+      });
+      return;
+    }
 
-  // Giriş & Kayıt Form State'leri
-  const [loginEmail, setLoginEmail] = useState('ogrenci@hedefakademi.edu.tr');
-  const [loginPassword, setLoginPassword] = useState('123456');
-  const [regFullName, setRegFullName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regGrade, setRegGrade] = useState<StudentGrade>('12. Sınıf');
-  const [regTrack, setRegTrack] = useState<StudentTrack>('Sayısal');
-  const [authError, setAuthError] = useState('');
+    setTeacherUser(null);
+    setCurrentUser({
+      id: String(user.id),
+      fullName: user.fullName,
+      email: user.email,
+      grade: (user.grade as StudentGrade) || '12. Sınıf',
+      track: (user.track as StudentTrack) || 'Sayısal',
+      classroom: user.classroom || '12-A',
+      studentNumber: user.studentNumber || '',
+      targetNet: Number(user.targetNet) || 95,
+    });
+    setActiveTab('dashboard');
+  };
+
+  // Sayfa yenilendiğinde tarayıcıdaki JWT Token geçerliyse oturumu açık tut
+  useEffect(() => {
+    const token = sessionStorage.getItem('auth_token');
+    if (!token) return;
+
+    authService
+      .getMe()
+      .then((user) => applyAuthenticatedUser(user))
+      .catch(() => {
+        // Token süresi dolmuşsa veya geçersizse temizle
+        authService.logout();
+      });
+  }, []);
 
   // Portal Navigasyon ve Etkileşim State'leri
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -518,7 +563,7 @@ useEffect(() => {
     setNotifications((prev) =>
       prev.map((item) => (item.id === notif.id ? { ...item, read: true } : item))
     );
-    setActiveTab(notif.targetTab);
+    setActiveTab(notif.badge === 'REHBERLİK' ? 'guidance' : notif.targetTab);
     setIsNotifOpen(false);
   };
 
@@ -575,8 +620,9 @@ useEffect(() => {
       examNotifications: settingsForm.examNotifications,
     });
 
-    setSettingsFeedback({ type: 'success', text: 'Profil ve akademik tercihlerin başarıyla güncellendi.' });
-    setTimeout(() => setSettingsFeedback(null), 3500);
+    setSettingsSaved(true);
+    setTimeout(() => setSettingsSaved(false), 2500);
+    triggerToast('Profil ve hedef ayarlarınız başarıyla kaydedildi.');
   };
 
   // Şifre Güncelleme
@@ -590,79 +636,111 @@ useEffect(() => {
       setSettingsFeedback({ type: 'error', text: 'Yeni şifreler birbiriyle eşleşmiyor.' });
       return;
     }
-    setPasswordForm({ current: '', next: '', confirm: '' });
-    setSettingsFeedback({ type: 'success', text: 'Hesap şifreniz güncellendi.' });
-    setTimeout(() => setSettingsFeedback(null), 3500);
+    setPasswordSaved(true);
+    setTimeout(() => setPasswordSaved(false), 2500);
+    triggerToast('Hesap şifreniz başarıyla güncellendi.');
   };
 
-  // Demo Öğrenci Girişi
-  const handleDemoLogin = () => {
+  // Demo Öğrenci Girişi (SQL Server'daki Muhammed Sena Parsak hesabıyla gerçek token alır)
+  const handleDemoLogin = async () => {
     setAuthError('');
-    setCurrentUser({
-      id: 'demo-student',
-      fullName: 'Muhammed Sena Parsak',
-      email: 'muhammed.parsak@hedefakademi.edu.tr',
-      grade: 'Mezun',
-      track: 'Sayısal',
-      studentNumber: '2026148',
-      targetNet: 100,
-    });
-    setActiveTab('dashboard');
+    setAuthLoading(true);
+    try {
+      const user = await authService.login({
+        email: 'muhammed@ogrenci.com',
+        password: '123456',
+        role: 'Student',
+      });
+      applyAuthenticatedUser(user);
+    } catch (err: any) {
+      setAuthError(err.message || 'Demo öğrenci girişi başarısız.');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
-  // Normal Giriş Formu
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // Demo Öğretmen Girişi (SQL Server'daki Selim Karahan hesabıyla gerçek token alır)
+  const handleDemoTeacherLogin = async () => {
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const user = await authService.login({
+        email: 'ogretmen@hedefakademi.edu.tr',
+        password: '123456',
+        role: 'Teacher',
+      });
+      applyAuthenticatedUser(user);
+    } catch (err: any) {
+      setAuthError(err.message || 'Demo öğretmen girişi başarısız.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  // Normal Giriş Formu -> POST /api/auth/login
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loginEmail.trim() || !loginPassword.trim()) {
       setAuthError('Lütfen e-posta ve şifre alanlarını doldurun.');
       return;
     }
+
     setAuthError('');
-    const extractedName = loginEmail.split('@')[0].replace('.', ' ');
-    const formattedName = extractedName
-      .split(' ')
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(' ');
-
-    if (loginRole === 'teacher') {
-      setTeacherUser({
-        fullName: formattedName || 'Öğretmen Kullanıcı',
-        branch: 'Kurum Öğretmeni',
+    setAuthLoading(true);
+    try {
+      const user = await authService.login({
         email: loginEmail.trim(),
+        password: loginPassword,
+        role: loginRole === 'teacher' ? 'Teacher' : 'Student',
       });
-      return;
+      applyAuthenticatedUser(user);
+    } catch (err: any) {
+      setAuthError(err.message || 'Giriş yapılamadı.');
+    } finally {
+      setAuthLoading(false);
     }
-
-    setCurrentUser({
-      id: 'student-1',
-      fullName: formattedName || 'Öğrenci Kullanıcı',
-      email: loginEmail,
-      grade: '12. Sınıf',
-      track: 'Sayısal',
-      studentNumber: '2026305',
-      targetNet: 95,
-    });
-    setActiveTab('dashboard');
   };
 
-  // Kayıt Ol Formu (Ad Soyad, E-posta, Sınıf, Bölüm)
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  // Kayıt Ol Formu -> POST /api/auth/register (Yeni kaydı doğrudan SQL Server'a yazar)
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regFullName.trim() || !regEmail.trim() || !regPassword.trim()) {
       setAuthError('Lütfen tüm zorunlu alanları eksiksiz doldurun.');
       return;
     }
+    if (regPassword.trim().length < 6) {
+      setAuthError('Şifreniz en az 6 karakter olmalıdır.');
+      return;
+    }
+    if (loginRole === 'student' && !regStudentNumber.trim()) {
+      setAuthError('Öğrenci kaydı için öğrenci numarası zorunludur.');
+      return;
+    }
+
     setAuthError('');
-    setCurrentUser({
-      id: `student-${Date.now()}`,
-      fullName: regFullName.trim(),
-      email: regEmail.trim(),
-      grade: regGrade,
-      track: regTrack,
-      studentNumber: `2026${Math.floor(100 + Math.random() * 899)}`,
-      targetNet: 95,
-    });
-    setActiveTab('dashboard');
+    setAuthLoading(true);
+    try {
+      const gradePrefix = regGrade === 'Mezun' ? 'Mezun' : regGrade.split('.')[0];
+      const formattedClassroom = `${gradePrefix}-${regClassroomLetter}`;
+
+      const user = await authService.register({
+        fullName: regFullName.trim(),
+        email: regEmail.trim(),
+        password: regPassword,
+        role: loginRole === 'teacher' ? 'Teacher' : 'Student',
+        studentNumber: loginRole === 'student' ? regStudentNumber.trim() : undefined,
+        classroom: loginRole === 'student' ? formattedClassroom : undefined,
+        grade: loginRole === 'student' ? regGrade : undefined,
+        track: loginRole === 'student' ? regTrack : undefined,
+        branch: loginRole === 'teacher' ? regBranch : undefined,
+      });
+      
+      applyAuthenticatedUser(user);
+    } catch (err: any) {
+      setAuthError(err.message || 'Kayıt işlemi başarısız oldu.');
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   // Giriş yapan kullanıcıyı kurum sıralamasına dinamik yerleştirme
@@ -745,7 +823,10 @@ useEffect(() => {
       yksCountdown={yksCountdown}
       darkMode={darkMode}
       setDarkMode={setDarkMode}
-      onLogout={() => setTeacherUser(null)}
+      onLogout={() => {
+        authService.logout();
+        setTeacherUser(null);
+      }}
       exams={exams}
       onAddExam={handleAddExam}
       notifications={notifications}
@@ -884,7 +965,7 @@ useEffect(() => {
                     type="button"
                     onClick={() => {
                       setLoginRole('student');
-                      setLoginEmail('ogrenci@hedefakademi.edu.tr');
+                      setLoginEmail('muhammed@ogrenci.com');
                     }}
                     className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
                       loginRole === 'student'
@@ -928,7 +1009,7 @@ useEffect(() => {
                     E-posta Adresi
                   </label>
                   <input
-                    type="email"
+                    type="text"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
                     placeholder={loginRole === 'teacher' ? 'ogretmen@hedefakademi.edu.tr' : 'ornek@ogrenci.com'}
@@ -991,78 +1072,199 @@ useEffect(() => {
               </form>
             ) : (
               <form onSubmit={handleRegisterSubmit} className="space-y-4">
-                <div>
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Yeni Öğrenci Kaydı</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Sınav analizlerin ve kurum sıralaman için bilgilerini gir.</p>
+                {/* Rol Seçici: Öğrenci / Öğretmen */}
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginRole('student');
+                      setAuthError('');
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      loginRole === 'student'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    <GraduationCap className="w-3.5 h-3.5" />
+                    Öğrenci
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginRole('teacher');
+                      setAuthError('');
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      loginRole === 'teacher'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    Öğretmen / Yönetici
+                  </button>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Ad Soyad *</label>
+                  <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                    {loginRole === 'teacher' ? 'Yeni Öğretmen & Yönetici Kaydı' : 'Yeni Öğrenci Kaydı'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    {loginRole === 'teacher'
+                      ? 'Optik yönetimi ve rehberlik takibi için eğitmen hesabınızı oluşturun.'
+                      : 'Sınav analizlerin ve kurum sıralaman için bilgilerini gir.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Ad Soyad *
+                  </label>
                   <input
                     type="text"
                     value={regFullName}
                     onChange={(e) => setRegFullName(e.target.value)}
-                    placeholder="Örn: Ahmet Yılmaz"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    placeholder={loginRole === 'teacher' ? 'Örn: Ayşe Yılmaz' : 'Örn: Ahmet Yılmaz'}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">E-posta Adresi *</label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    E-posta Adresi *
+                  </label>
                   <input
-                    type="email"
+                    type="text"
                     value={regEmail}
                     onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="ahmet.yilmaz@ogrenci.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    placeholder={
+                      loginRole === 'teacher'
+                        ? 'ayse.yilmaz@hedefakademi.edu.tr'
+                        : 'ahmet.yilmaz@ogrenci.com'
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Sınıf Düzeyi *</label>
-                    <select
-                      value={regGrade}
-                      onChange={(e) => setRegGrade(e.target.value as StudentGrade)}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                    >
-                      <option value="11. Sınıf">11. Sınıf</option>
-                      <option value="12. Sınıf">12. Sınıf</option>
-                      <option value="Mezun">Mezun</option>
-                    </select>
-                  </div>
+                {loginRole === 'student' ? (
+                <div className="space-y-4">
+                  {/* 1. Satır: Öğrenci Numarası (Sol) & Sınıf Düzeyi (Sağ) */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Öğrenci Numarası *
+                        </label>
+                        <input
+                          type="text"
+                          value={regStudentNumber}
+                          onChange={(e) => setRegStudentNumber(e.target.value)}
+                          placeholder="Örn: 2026412"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        />
+                      </div>
 
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Sınıf Düzeyi *
+                        </label>
+                        <select
+                          value={regGrade}
+                          onChange={(e) => setRegGrade(e.target.value as StudentGrade)}
+                          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        >
+                          <option value="11. Sınıf">11. Sınıf</option>
+                          <option value="12. Sınıf">12. Sınıf</option>
+                          <option value="Mezun">Mezun</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* 2. Satır: Şube (Sol) & Bölüm / Alan (Sağ) */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Şube *
+                        </label>
+                        <select
+                          value={regClassroomLetter}
+                          onChange={(e) =>
+                            setRegClassroomLetter(e.target.value as 'A' | 'B' | 'C' | 'D' | 'E')
+                          }
+                          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        >
+                          <option value="A">A Şubesi</option>
+                          <option value="B">B Şubesi</option>
+                          <option value="C">C Şubesi</option>
+                          <option value="D">D Şubesi</option>
+                          <option value="E">E Şubesi</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Bölüm / Alan *
+                        </label>
+                        <select
+                          value={regTrack}
+                          onChange={(e) => setRegTrack(e.target.value as StudentTrack)}
+                          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        >
+                          <option value="Sayısal">Sayısal</option>
+                          <option value="Eşit Ağırlık">Eşit Ağırlık</option>
+                          <option value="Sözel">Sözel</option>
+                          <option value="Dil">Dil</option>
+                        </select>
+                      </div>
+                    </div>
+                </div>
+              ) : (
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">Bölüm / Alan *</label>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Branş / Görev Alanı *
+                    </label>
                     <select
-                      value={regTrack}
-                      onChange={(e) => setRegTrack(e.target.value as StudentTrack)}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                      value={regBranch}
+                      onChange={(e) => setRegBranch(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
                     >
-                      <option value="Sayısal">Sayısal</option>
-                      <option value="Eşit Ağırlık">Eşit Ağırlık</option>
-                      <option value="Sözel">Sözel</option>
-                      <option value="Dil">Dil</option>
+                      <option value="Matematik">Matematik</option>
+                      <option value="Türkçe / Türk Dili ve Edebiyatı">Türkçe / Türk Dili ve Edebiyatı</option>
+                      <option value="Fizik">Fizik</option>
+                      <option value="Kimya">Kimya</option>
+                      <option value="Biyoloji">Biyoloji</option>
+                      <option value="Tarih / Coğrafya">Tarih / Coğrafya</option>
+                      <option value="Rehberlik & Eğitim Koçu">Rehberlik & Eğitim Koçu</option>
+                      <option value="Muhasebe Personeli">Muhasebe Personeli</option>
+                      <option value="Kurum Yöneticisi">Kurum Yöneticisi</option>
                     </select>
                   </div>
-                </div>
+                )}
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Şifre Oluştur *</label>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Şifre Oluştur *
+                  </label>
                   <input
                     type="password"
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}
                     placeholder="En az 6 karakter"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-sm transition shadow-sm shadow-indigo-200"
+                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-sm transition shadow-sm ${
+                    loginRole === 'teacher'
+                      ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200 dark:shadow-none'
+                      : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200 dark:shadow-none'
+                  }`}
                 >
-                  Kaydı Tamamla ve Panele Geç
+                  {loginRole === 'teacher'
+                    ? 'Öğretmen Kaydını Tamamla ve Panele Geç'
+                    : 'Öğrenci Kaydını Tamamla ve Panele Geç'}
                 </button>
               </form>
             )}
@@ -1084,6 +1286,7 @@ useEffect(() => {
   { id: 'exams', label: 'Deneme Sonuçlarım', icon: <FileText className="w-5 h-5" /> },
   { id: 'leaderboard', label: 'Haftalık Kurum Sıralaması', icon: <Trophy className="w-5 h-5" /> },
   { id: 'analysis', label: 'Konu Analizi & Plan', icon: <BarChart3 className="w-5 h-5" /> },
+  { id: 'guidance', label: 'Rehberlik & Randevularım', icon: <Calendar className="w-5 h-5" /> },
   { id: 'Settings', label: 'Profil & Ayarlar', icon: <Settings className="w-5 h-5" /> },
 ];
 
@@ -1173,7 +1376,10 @@ useEffect(() => {
         {/* Çıkış Butonu */}
         <div className="p-4 border-t border-slate-100 dark:border-slate-800">
           <button
-            onClick={() => setCurrentUser(null)}
+            onClick={() => {
+              authService.logout();
+              setCurrentUser(null);
+            }}
             className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-rose-600 hover:bg-rose-50 transition"
           >
             <LogOut className="w-4 h-4" />
@@ -1944,6 +2150,7 @@ useEffect(() => {
                       })}
                     </tbody>
                   </table>
+                  
                 </div>
               </div>
 
@@ -2022,6 +2229,75 @@ useEffect(() => {
               </div>
             </div>
           )}
+
+          {/* ==========================================
+              REHBERLİK & RANDEVULARIM SEKMESİ
+             ========================================== */}
+          {activeTab === 'guidance' && (
+            <div className="space-y-6">
+              <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      Planlanmış Rehberlik Görüşmelerim
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Kurum rehberlik servisi ve öğretmenleriniz tarafından oluşturulan birebir görüşme takvimi.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 shrink-0">
+                    <Calendar className="w-4 h-4" />
+                    {notifications.filter((n) => n.badge === 'REHBERLİK').length} Aktif Randevu
+                  </span>
+                </div>
+
+                <div className="mt-5 space-y-3">
+                  {notifications.filter((n) => n.badge === 'REHBERLİK').length === 0 ? (
+                    <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 text-center">
+                      <Calendar className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
+                      <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                        Henüz planlanmış bir rehberlik randevunuz bulunmuyor.
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Öğretmeniniz yeni bir görüşme oluşturduğunda tarih ve saat bilgisi burada görünecektir.
+                      </p>
+                    </div>
+                  ) : (
+                    notifications
+                      .filter((n) => n.badge === 'REHBERLİK')
+                      .map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                                BİREBİR GÖRÜŞME
+                              </span>
+                              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                                {item.schedule}
+                              </span>
+                            </div>
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {item.title}
+                            </h3>
+                            <p className="text-xs text-slate-600 dark:text-slate-400">
+                              {item.message}
+                            </p>
+                          </div>
+
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                            Planlandı
+                          </span>
+                        </div>
+                      ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ==========================================
               SAYFA 5: PROFİL & AYARLAR
              ========================================== */}
@@ -2083,12 +2359,14 @@ useEffect(() => {
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Öğrenci Numarası (Optik Kod) *
                       </label>
-                      <input
-                        type="text"
-                        value={settingsForm.studentNumber}
-                        onChange={(e) => setSettingsForm({ ...settingsForm, studentNumber: e.target.value })}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
-                      />
+                      <div>
+                        <input
+                          type="text"
+                          value={currentUser.studentNumber}
+                          disabled
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-mono font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                        />
+                      </div>
                     </div>
 
                     <div>
@@ -2096,7 +2374,7 @@ useEffect(() => {
                         E-posta Adresi *
                       </label>
                       <input
-                        type="email"
+                        type="text"
                         value={settingsForm.email}
                         onChange={(e) => setSettingsForm({ ...settingsForm, email: e.target.value })}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
@@ -2125,38 +2403,31 @@ useEffect(() => {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                          Sınıf Düzeyi
-                        </label>
-                        <select
-                          value={settingsForm.grade}
-                          onChange={(e) =>
-                            setSettingsForm({ ...settingsForm, grade: e.target.value as StudentGrade })
-                          }
-                          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
-                        >
-                          <option value="11. Sınıf">11. Sınıf</option>
-                          <option value="12. Sınıf">12. Sınıf</option>
-                          <option value="Mezun">Mezun</option>
-                        </select>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            Sınıf Düzeyi
+                          </label>
+                          <input
+                            type="text"
+                            value={currentUser.grade}
+                            disabled
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                          />
+                        </div>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                          Bölüm / Alan
-                        </label>
-                        <select
-                          value={settingsForm.track}
-                          onChange={(e) =>
-                            setSettingsForm({ ...settingsForm, track: e.target.value as StudentTrack })
-                          }
-                          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
-                        >
-                          <option value="Sayısal">Sayısal</option>
-                          <option value="Eşit Ağırlık">Eşit Ağırlık</option>
-                          <option value="Sözel">Sözel</option>
-                          <option value="Dil">Dil</option>
-                        </select>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            Bölüm / Alan
+                          </label>
+                          <input
+                            type="text"
+                            value={currentUser.track}
+                            disabled
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                          />
+                        </div>
                       </div>
 
                       <div>
@@ -2175,6 +2446,18 @@ useEffect(() => {
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none focus:border-indigo-500"
                         />
                       </div>
+                    </div>
+
+                    <div className="mt-4">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        Kayıtlı Şube
+                      </label>
+                      <input
+                        type="text"
+                        value={currentUser.classroom}
+                        disabled
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                      />
                     </div>
 
                     <div className="mt-4">
@@ -2203,7 +2486,7 @@ useEffect(() => {
                           Kurum Sıralamasında Soyadımı Gizle (KVKK)
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Liderlik tablosunda adın &quot;Muhammed P.&quot; formatında görünür.
+                          Liderlik tablosunda adın &quot;İsim S.&quot; formatında görünür.
                         </span>
                       </div>
                       <input
@@ -2239,10 +2522,23 @@ useEffect(() => {
                   <div className="pt-2 flex justify-end">
                     <button
                       type="submit"
-                      className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2 shadow-xs"
+                      className={`px-5 py-2.5 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2 ${
+                        settingsSaved
+                          ? 'bg-emerald-600 shadow-sm'
+                          : 'bg-indigo-600 hover:bg-indigo-700'
+                      }`}
                     >
-                      <Save className="w-4 h-4" />
-                      Değişiklikleri Kaydet
+                      {settingsSaved ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" />
+                          Kaydedildi
+                        </>
+                      ) : (
+                        <>
+                          <Save className="w-4 h-4" />
+                          Değişiklikleri Kaydet
+                        </>
+                      )}
                     </button>
                   </div>
                 </form>
@@ -2331,9 +2627,20 @@ useEffect(() => {
 
                     <button
                       type="submit"
-                      className="w-full py-2 px-4 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold rounded-xl text-xs transition"
+                      className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2 ${
+                        passwordSaved
+                          ? 'bg-emerald-600 shadow-sm'
+                          : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700'
+                      }`}
                     >
-                      Şifreyi Güncelle
+                      {passwordSaved ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" />
+                          Şifre Kaydedildi
+                        </>
+                      ) : (
+                        'Şifreyi Güncelle'
+                      )}
                     </button>
                   </form>
                 </div>
@@ -2341,7 +2648,30 @@ useEffect(() => {
             </div>
           )}
         </main>
+        {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100%-2.5rem)] p-4 rounded-2xl border shadow-xl text-xs font-semibold flex items-center justify-between gap-3 transition-all ${
+            toast.type === 'success'
+              ? 'bg-emerald-600 border-emerald-500 text-white'
+              : 'bg-rose-600 border-rose-500 text-white'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{toast.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="p-1 rounded-lg hover:bg-white/20 transition shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       </div>
+
+          
 
       
 

@@ -1,4 +1,4 @@
-@DenemeAnaliziAPI_HostAddress = http://localhost:5209
+@DenemeAnaliziAPI_HostAddress = http://localhost:5171
 
 GET {{DenemeAnaliziAPI_HostAddress}}/weatherforecast/
 Accept: application/json

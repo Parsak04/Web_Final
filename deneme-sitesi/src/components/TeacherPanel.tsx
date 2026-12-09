@@ -1,10 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   GraduationCap,
   LayoutDashboard,
   FileSpreadsheet,
   Megaphone,
   Users,
+  UserCog,
   LogOut,
   Menu,
   X,
@@ -26,10 +27,37 @@ import {
   Lock,
   Save,
   Filter,
+  Edit3,
+  RefreshCw,
 } from 'lucide-react';
 import type { ExamResult } from '../App';
+import { studentService, type StudentSummary } from '../services/api';
 
-export type TeacherTab = 'overview' | 'exams' | 'announcements' | 'students' | 'settings';
+export type TeacherTab =
+  | 'overview'
+  | 'exams'
+  | 'announcements'
+  | 'students'
+  | 'student-info'
+  | 'settings';
+
+export type StudentAcademicStatus = 'İyi' | 'Takip Edilmeli' | 'Kritik' | 'Sınav Bekleniyor';
+
+// Son TYT neti ile SQL Server'daki hedef neti kıyaslayarak genel durumu dinamik hesaplar
+function getDynamicStudentStatus(
+  lastNet: number,
+  targetNet: number
+): { status: StudentAcademicStatus; percentage: number } {
+  if (!lastNet || lastNet <= 0) {
+    return { status: 'Sınav Bekleniyor', percentage: 0 };
+  }
+  const safeTarget = targetNet > 0 ? targetNet : 95;
+  const percentage = Math.round((lastNet / safeTarget) * 100);
+
+  if (percentage >= 85) return { status: 'İyi', percentage };
+  if (percentage >= 70) return { status: 'Takip Edilmeli', percentage };
+  return { status: 'Kritik', percentage };
+}
 
 export interface PortalNotification {
   id: number;
@@ -39,19 +67,8 @@ export interface PortalNotification {
   message: string;
   time: string;
   type: 'exam' | 'guidance' | 'announcement';
-  targetTab: 'exams' | 'analysis';
+  targetTab: 'exams' | 'analysis' | 'guidance';
   read: boolean;
-}
-
-interface ClassroomStudent {
-  id: string;
-  studentNo: string;
-  fullName: string;
-  classroom: '12-A' | '12-B' | 'Mezun-A' | '11-A';
-  track: 'Sayısal' | 'Eşit Ağırlık' | 'Sözel';
-  tytAvg: number;
-  aytAvg: number;
-  status: 'İyi' | 'Takip Edilmeli' | 'Kritik';
 }
 
 interface GuidanceAppointment {
@@ -62,8 +79,8 @@ interface GuidanceAppointment {
   date: string;
   time: string;
   topic: string;
-  studentStatus: 'İyi' | 'Takip Edilmeli' | 'Kritik';
   lastNet: number;
+  targetNet: number;
 }
 
 interface TeacherPanelProps {
@@ -89,24 +106,10 @@ interface TeacherPanelProps {
     schedule: string;
     title: string;
     message: string;
-    targetTab: 'exams' | 'analysis';
+    targetTab: 'exams' | 'analysis' | 'guidance';
   }) => void;
   onDeleteAnnouncement: (id: number) => void;
 }
-
-const CLASSROOM_STUDENTS: ClassroomStudent[] = [
-  { id: 's1', studentNo: '2026148', fullName: 'Muhammed Sena Parsak', classroom: 'Mezun-A', track: 'Sayısal', tytAvg: 84.25, aytAvg: 54.75, status: 'İyi' },
-  { id: 's2', studentNo: '2026101', fullName: 'Zeynep Kaya', classroom: 'Mezun-A', track: 'Sayısal', tytAvg: 112.5, aytAvg: 71.25, status: 'İyi' },
-  { id: 's3', studentNo: '2026102', fullName: 'Emirhan Demir', classroom: '12-A', track: 'Sayısal', tytAvg: 110.25, aytAvg: 68.5, status: 'İyi' },
-  { id: 's4', studentNo: '2026103', fullName: 'Caner Öz', classroom: '12-A', track: 'Sayısal', tytAvg: 104.25, aytAvg: 62.0, status: 'İyi' },
-  { id: 's5', studentNo: '2026104', fullName: 'Ahmet Kaan Yıldız', classroom: '12-A', track: 'Sayısal', tytAvg: 68.5, aytAvg: 34.25, status: 'Kritik' },
-  { id: 's6', studentNo: '2026105', fullName: 'Selin Yılmaz', classroom: '12-B', track: 'Eşit Ağırlık', tytAvg: 107.5, aytAvg: 64.0, status: 'İyi' },
-  { id: 's7', studentNo: '2026106', fullName: 'Burak Şahin', classroom: '12-B', track: 'Eşit Ağırlık', tytAvg: 90.75, aytAvg: 51.5, status: 'Takip Edilmeli' },
-  { id: 's8', studentNo: '2026107', fullName: 'Elif Naz Arslan', classroom: 'Mezun-A', track: 'Sayısal', tytAvg: 101.25, aytAvg: 60.75, status: 'İyi' },
-  { id: 's9', studentNo: '2026108', fullName: 'Mert Aydın', classroom: '12-B', track: 'Sözel', tytAvg: 82.25, aytAvg: 56.0, status: 'Takip Edilmeli' },
-  { id: 's10', studentNo: '2026109', fullName: 'İrem Koç', classroom: '11-A', track: 'Sayısal', tytAvg: 85.0, aytAvg: 42.5, status: 'İyi' },
-  { id: 's11', studentNo: '2026110', fullName: 'Deniz Aksoy', classroom: '11-A', track: 'Sayısal', tytAvg: 61.0, aytAvg: 29.0, status: 'Kritik' },
-];
 
 export default function TeacherPanel({
   teacherName,
@@ -127,68 +130,48 @@ export default function TeacherPanel({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // 2. Madde: Kurum Ortalaması Kartı TYT / AYT Seçimi
+  // Kurum Ortalaması Kartı TYT / AYT Seçimi
   const [avgExamTab, setAvgExamTab] = useState<'TYT' | 'AYT'>('TYT');
 
-  // 3. Madde: Optik Dosya Yükleme State'leri (Manuel net girişi kaldırıldı)
+  // Sınav & Optik Dosya State'leri
   const [examTitle, setExamTitle] = useState('Kurum Geneli TYT Deneme #13');
   const [examPublisher, setExamPublisher] = useState('345 Yayınları');
   const [examType, setExamType] = useState<'TYT' | 'AYT'>('TYT');
-  const [examBooklet, setExamBooklet] = useState<'A' | 'B'>('A');
-  const [examDate, setExamDate] = useState('28 Kasım 2026');
-  const [opticalFile, setOpticalFile] = useState<{ name: string; size: string; studentCount: number } | null>(null);
+  const [examDate, setExamDate] = useState('2026-12-01');
+  const [opticalFile, setOpticalFile] = useState<File | null>(null);
+  const [answerKeyFile, setAnswerKeyFile] = useState<File | null>(null);
 
-  // 4. Madde: Duyuru Yayınlama State'leri (Etüt kaldırıldı)
+  // Duyuru Yayınlama State'leri
   const [annBadge, setAnnBadge] = useState<'GENEL' | 'SINAV'>('GENEL');
   const [annSchedule, setAnnSchedule] = useState('30 Kasım 2026 • 10:00');
   const [annTitle, setAnnTitle] = useState('');
   const [annMessage, setAnnMessage] = useState('');
 
-  // 5. Madde: Öğrenci Rehberlik & Yeni Randevu Modal State'leri
-  const [appointments, setAppointments] = useState<GuidanceAppointment[]>([
-    {
-      id: 1,
-      studentNo: '2026148',
-      studentName: 'Muhammed Sena Parsak',
-      classroom: 'Mezun-A',
-      date: '2026-12-01',
-      time: '14:30',
-      topic: 'TYT Matematik Fonksiyonlar & Haftalık Net Takibi',
-      studentStatus: 'İyi',
-      lastNet: 84.25,
-    },
-    {
-      id: 2,
-      studentNo: '2026104',
-      studentName: 'Ahmet Kaan Yıldız',
-      classroom: '12-A',
-      date: '2026-12-02',
-      time: '15:15',
-      topic: 'Deneme Net Düşüşü ve Çalışma Programı Revizyonu',
-      studentStatus: 'Kritik',
-      lastNet: 68.5,
-    },
-    {
-      id: 3,
-      studentNo: '2026106',
-      studentName: 'Burak Şahin',
-      classroom: '12-B',
-      date: '2026-12-03',
-      time: '16:00',
-      topic: 'AYT Edebiyat-Tarih Deneme Stratejisi',
-      studentStatus: 'Takip Edilmeli',
-      lastNet: 90.75,
-    },
-  ]);
+  // Rehberlik & Yeni Randevu Modal State'leri (Başlangıçta boş, öğrenciler SQL'den seçilir)
+  const [appointments, setAppointments] = useState<GuidanceAppointment[]>([]);
   const [isAppointmentModalOpen, setIsAppointmentModalOpen] = useState(false);
   const [modalClassFilter, setModalClassFilter] = useState<string>('Tümü');
   const [modalStudentSearch, setModalStudentSearch] = useState('');
-  const [selectedStudentForApp, setSelectedStudentForApp] = useState<ClassroomStudent | null>(null);
+  const [selectedStudentForApp, setSelectedStudentForApp] = useState<StudentSummary | null>(null);
   const [appDate, setAppDate] = useState('2026-12-04');
   const [appTime, setAppTime] = useState('14:00');
   const [appTopic, setAppTopic] = useState('');
 
-  // 6. Madde: Öğretmen Profil & Ayarlar Form State'leri
+  // SQL Server Öğrenci Bilgileri Yönetimi State'leri
+  const [dbStudents, setDbStudents] = useState<StudentSummary[]>([]);
+  const [studentsLoading, setStudentsLoading] = useState(false);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentClassFilter, setStudentClassFilter] = useState('Tümü');
+  const [editingStudent, setEditingStudent] = useState<StudentSummary | null>(null);
+  const [editForm, setEditForm] = useState({
+    studentNumber: '',
+    grade: '12. Sınıf',
+    branchLetter: 'A',
+    track: 'Sayısal',
+  });
+  const [savingStudent, setSavingStudent] = useState(false);
+
+  // Öğretmen Profil & Ayarlar Form State'leri
   const [profileForm, setProfileForm] = useState({
     fullName: teacherName,
     branch: teacherBranch,
@@ -197,90 +180,169 @@ export default function TeacherPanel({
     room: '2. Kat Rehberlik & Zümre Odası',
   });
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [passwordSaved, setPasswordSaved] = useState(false);
+
+
+  
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setFeedback({ type, text });
     setTimeout(() => setFeedback(null), 4000);
   };
 
-  // Sınıf & İsim Filtreli Öğrenci Listesi (Yeni Randevu Modalı İçin)
+  // SQL Server'dan kayıtlı öğrencileri çek
+  const fetchStudents = async () => {
+    setStudentsLoading(true);
+    try {
+      const list = await studentService.getAll();
+      setDbStudents(list);
+    } catch (err: any) {
+      showToast(err.message || 'Öğrenci listesi sunucudan alınamadı.', 'error');
+    } finally {
+      setStudentsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchStudents();
+  }, []);
+
+  // Öğrenci Bilgileri tablosu için şube listesi ve filtreleme
+  const availableClassrooms = useMemo(() => {
+    const classes = Array.from(new Set(dbStudents.map((s) => s.classroom).filter(Boolean)));
+    return ['Tümü', ...classes];
+  }, [dbStudents]);
+
+  const filteredDbStudents = useMemo(() => {
+    return dbStudents.filter((st) => {
+      const matchesClass = studentClassFilter === 'Tümü' || st.classroom === studentClassFilter;
+      const query = studentSearch.toLowerCase().trim();
+      const matchesQuery =
+        !query ||
+        st.fullName.toLowerCase().includes(query) ||
+        st.studentNumber.toLowerCase().includes(query) ||
+        st.email.toLowerCase().includes(query);
+      return matchesClass && matchesQuery;
+    });
+  }, [dbStudents, studentClassFilter, studentSearch]);
+
+  // Öğrenci düzenleme penceresini aç
+  const openEditStudentModal = (student: StudentSummary) => {
+    const parts = (student.classroom || '').split('-');
+    const letter =
+      parts.length > 1 && ['A', 'B', 'C', 'D', 'E'].includes(parts[1]) ? parts[1] : 'A';
+    setEditingStudent(student);
+    setEditForm({
+      studentNumber: student.studentNumber,
+      grade: student.grade || '12. Sınıf',
+      branchLetter: letter,
+      track: student.track || 'Sayısal',
+    });
+  };
+
+  // Öğrenci numarası, sınıf, şube ve bölümünü SQL Server'da güncelle
+  const handleUpdateStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent) return;
+
+    if (!editForm.studentNumber.trim()) {
+      showToast('Öğrenci numarası boş bırakılamaz.', 'error');
+      return;
+    }
+
+    const gradePrefix = editForm.grade === 'Mezun' ? 'Mezun' : editForm.grade.split('.')[0];
+    const formattedClassroom = `${gradePrefix}-${editForm.branchLetter}`;
+
+    setSavingStudent(true);
+    try {
+      const updated = await studentService.updateAcademic(editingStudent.id, {
+        studentNumber: editForm.studentNumber.trim(),
+        classroom: formattedClassroom,
+        grade: editForm.grade,
+        track: editForm.track,
+      });
+
+      setDbStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      setEditingStudent(null);
+      showToast(
+        `${updated.fullName} bilgileri güncellendi (${updated.classroom} • #${updated.studentNumber}).`
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Öğrenci bilgileri güncellenemedi.', 'error');
+    } finally {
+      setSavingStudent(false);
+    }
+  };
+
+  // Sınıf & İsim Filtreli Öğrenci Listesi (Yeni Randevu Modalı İçin - Doğrudan SQL Server'dan)
   const filteredClassroomStudents = useMemo(() => {
-    return CLASSROOM_STUDENTS.filter((st) => {
+    return dbStudents.filter((st) => {
       const matchesClass = modalClassFilter === 'Tümü' || st.classroom === modalClassFilter;
+      const query = modalStudentSearch.toLowerCase().trim();
       const matchesName =
-        st.fullName.toLowerCase().includes(modalStudentSearch.toLowerCase()) ||
-        st.studentNo.includes(modalStudentSearch);
+        !query ||
+        st.fullName.toLowerCase().includes(query) ||
+        st.studentNumber.toLowerCase().includes(query);
       return matchesClass && matchesName;
     });
-  }, [modalClassFilter, modalStudentSearch]);
-
-  // Optik Dosya Seçimi İşleyicisi
-  const handleOpticalFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const sizeKb = Math.max(1, Math.round(file.size / 1024));
-    setOpticalFile({
-      name: file.name,
-      size: `${sizeKb} KB`,
-      studentCount: examType === 'TYT' ? 342 : 215,
-    });
-    showToast(`"${file.name}" optik dosyası başarıyla okundu ve doğrulandı.`);
-  };
+  }, [dbStudents, modalClassFilter, modalStudentSearch]);
 
   // Optik Sonuçlarını Yayınlama
   const handleCreateExam = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!examTitle.trim() || !examPublisher.trim() || !examDate.trim()) {
+    if (!examTitle.trim() || !examPublisher.trim() || !examDate) {
       showToast('Lütfen Deneme Adı, Yayın Evi ve Sınav Tarihi alanlarını doldurun.', 'error');
       return;
     }
     if (!opticalFile) {
-      showToast('Lütfen okunmuş optik sonuç dosyasını (.dat, .txt, .csv, .xlsx) yükleyin.', 'error');
+      showToast('Lütfen öğrencilerin optik okuyucu (.DAT / .TXT) dosyasını seçin.', 'error');
       return;
     }
 
-    const isTyt = examType === 'TYT';
     const newExam: ExamResult = {
       id: `ex-${Date.now()}`,
       title: examTitle.trim(),
       publisher: examPublisher.trim(),
       examType,
-      date: examDate.trim(),
-      booklet: examBooklet,
-      totalNet: isTyt ? 86.5 : 57.25,
-      score: isTyt ? 424.8 : 396.4,
-      institutionRank: 14,
-      totalParticipants: opticalFile.studentCount,
-      subjects: isTyt
-        ? [
-            { name: 'Türkçe', correct: 32, wrong: 4, empty: 4, net: 31.0 },
-            { name: 'Matematik', correct: 29, wrong: 3, empty: 8, net: 28.25 },
-            { name: 'Fen Bilimleri', correct: 15, wrong: 3, empty: 2, net: 14.25 },
-            { name: 'Sosyal Bilimler', correct: 14, wrong: 4, empty: 2, net: 13.0 },
-          ]
-        : [
-            { name: 'AYT Matematik', correct: 30, wrong: 2, empty: 8, net: 29.5 },
-            { name: 'Fizik', correct: 11, wrong: 2, empty: 1, net: 10.5 },
-            { name: 'Kimya', correct: 9, wrong: 2, empty: 2, net: 8.5 },
-            { name: 'Biyoloji', correct: 9, wrong: 1, empty: 3, net: 8.75 },
-          ],
+      date: examDate,
+      booklet: 'A',
+      totalNet: examType === 'TYT' ? 86.5 : 57.25,
+      score: examType === 'TYT' ? 426.4 : 418.9,
+      institutionRank: 11,
+      totalParticipants: 340,
+      subjects:
+        examType === 'TYT'
+          ? [
+              { name: 'Türkçe', correct: 33, wrong: 5, empty: 2, net: 31.75 },
+              { name: 'Sosyal Bilimler', correct: 16, wrong: 3, empty: 1, net: 15.25 },
+              { name: 'Matematik', correct: 27, wrong: 4, empty: 9, net: 26.0 },
+              { name: 'Fen Bilimleri', correct: 14, wrong: 2, empty: 4, net: 13.5 },
+            ]
+          : [
+              { name: 'AYT Matematik', correct: 29, wrong: 3, empty: 8, net: 28.25 },
+              { name: 'Fizik', correct: 10, wrong: 2, empty: 2, net: 9.5 },
+              { name: 'Kimya', correct: 10, wrong: 1, empty: 2, net: 9.75 },
+              { name: 'Biyoloji', correct: 10, wrong: 1, empty: 2, net: 9.75 },
+            ],
       questions: [],
     };
 
     onAddExam(newExam);
     onPublishAnnouncement({
       badge: 'SINAV',
-      schedule: examDate.trim(),
+      schedule: examDate,
       title: `${examTitle.trim()} Sonuçları Açıklandı`,
-      message: `${examPublisher.trim()} optik değerlendirmesi (${opticalFile.studentCount} öğrenci) tamamlandı. Karneni inceleyebilirsin.`,
+      message: `${examPublisher.trim()} optik değerlendirmesi tamamlandı. Dijital optik karneni inceleyebilirsin.`,
       targetTab: 'exams',
     });
 
     setOpticalFile(null);
-    showToast('Optik dosyası işlendi, sınav sonuçları yayınlandı ve öğrencilere bildirim gönderildi.');
+    setAnswerKeyFile(null);
+    showToast(`"${opticalFile.name}" işleme alındı ve duyuru yayınlandı.`);
   };
 
-  // Duyuru Yayınlama (Sadece Genel Duyuru & Sınav Tarihi)
+  // Duyuru Yayınlama
   const handleAnnouncementSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!annTitle.trim() || !annMessage.trim()) {
@@ -301,7 +363,7 @@ export default function TeacherPanel({
     showToast('Duyuru başarıyla yayınlandı.');
   };
 
-  // Yeni Rehberlik Randevusu Kaydetme
+  // Yeni Rehberlik Randevusu Kaydetme (SQL'den seçilen öğrenciyle)
   const handleCreateAppointment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudentForApp) {
@@ -315,14 +377,14 @@ export default function TeacherPanel({
 
     const newEntry: GuidanceAppointment = {
       id: Date.now(),
-      studentNo: selectedStudentForApp.studentNo,
+      studentNo: selectedStudentForApp.studentNumber,
       studentName: selectedStudentForApp.fullName,
       classroom: selectedStudentForApp.classroom,
       date: appDate,
       time: appTime,
       topic: appTopic.trim(),
-      studentStatus: selectedStudentForApp.status,
-      lastNet: selectedStudentForApp.tytAvg,
+      lastNet: 0,
+      targetNet: Number(selectedStudentForApp.targetNet) || 95,
     };
 
     setAppointments((prev) => [newEntry, ...prev]);
@@ -331,7 +393,7 @@ export default function TeacherPanel({
       schedule: `${appDate} • ${appTime}`,
       title: `${selectedStudentForApp.fullName} - Rehberlik Görüşmesi`,
       message: `${teacherName} tarafından "${appTopic.trim()}" konulu birebir görüşme planlandı.`,
-      targetTab: 'analysis',
+      targetTab: 'guidance',
     });
 
     setIsAppointmentModalOpen(false);
@@ -352,6 +414,8 @@ export default function TeacherPanel({
       branch: profileForm.branch.trim() || 'Kurum Öğretmeni',
       email: profileForm.email.trim(),
     });
+    setProfileSaved(true);
+    setTimeout(() => setProfileSaved(false), 2500);
     showToast('Öğretmen profil bilgileriniz güncellendi.');
   };
 
@@ -366,6 +430,8 @@ export default function TeacherPanel({
       return;
     }
     setPasswordForm({ current: '', next: '', confirm: '' });
+    setPasswordSaved(true);
+    setTimeout(() => setPasswordSaved(false), 2500);
     showToast('Hesap şifreniz başarıyla değiştirildi.');
   };
 
@@ -373,7 +439,8 @@ export default function TeacherPanel({
     { id: 'overview', label: 'Kurum Özeti', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'exams', label: 'Optik & Sonuç Yükle', icon: <FileSpreadsheet className="w-5 h-5" /> },
     { id: 'announcements', label: 'Duyuru Yönetimi', icon: <Megaphone className="w-5 h-5" /> },
-    { id: 'students', label: 'Öğrenci & Rehberlik', icon: <Users className="w-5 h-5" /> },
+    { id: 'students', label: 'Rehberlik', icon: <Users className="w-5 h-5" /> },
+    { id: 'student-info', label: 'Öğrenci Bilgileri', icon: <UserCog className="w-5 h-5" /> },
     { id: 'settings', label: 'Profil & Ayarlar', icon: <Settings className="w-5 h-5" /> },
   ];
 
@@ -474,7 +541,7 @@ export default function TeacherPanel({
           </nav>
         </div>
 
-        {/* Sadeleştirilmiş Çıkış Butonu */}
+        {/* Çıkış Butonu */}
         <div className="p-4 border-t border-slate-100 dark:border-slate-800">
           <button
             type="button"
@@ -503,7 +570,7 @@ export default function TeacherPanel({
             </h1>
           </div>
 
-          {/* 1. Madde: Masaüstü Canlı YKS Geri Sayım */}
+          {/* Masaüstü Canlı YKS Geri Sayım */}
           <div className="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 shrink-0">
             <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
               {yksCountdown.examLabel}&apos;ye Kalan:
@@ -537,7 +604,7 @@ export default function TeacherPanel({
           </div>
         </header>
 
-        {/* 1. Madde: Mobil Görünüm İçin Canlı YKS Geri Sayım Şeridi */}
+        {/* Mobil Görünüm İçin Canlı YKS Geri Sayım Şeridi */}
         <div className="md:hidden px-4 py-2 bg-emerald-50/80 dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
           <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
             {yksCountdown.examLabel}&apos;ye Kalan
@@ -556,20 +623,24 @@ export default function TeacherPanel({
         </div>
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {/* Bildirim Bandı */}
+          {/* Sağ Alt Köşe Yüzen Bildirim (Floating Toast) */}
           {feedback && (
             <div
-              className={`p-4 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+              className={`fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100%-2.5rem)] p-4 rounded-2xl border shadow-xl text-xs font-semibold flex items-center justify-between gap-3 transition-all ${
                 feedback.type === 'success'
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                  : 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  ? 'bg-emerald-600 border-emerald-500 text-white'
+                  : 'bg-rose-600 border-rose-500 text-white'
               }`}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{feedback.text}</span>
               </div>
-              <button type="button" onClick={() => setFeedback(null)}>
+              <button
+                type="button"
+                onClick={() => setFeedback(null)}
+                className="p-1 rounded-lg hover:bg-white/20 transition shrink-0"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -583,18 +654,18 @@ export default function TeacherPanel({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    <span>AKTİF ÖĞRENCİ SAYISI</span>
+                    <span>KAYITLI ÖĞRENCİ SAYISI</span>
                     <Users className="w-4 h-4 text-indigo-500" />
                   </div>
                   <div className="mt-3 text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    340
+                    {dbStudents.length > 0 ? dbStudents.length : 340}
                   </div>
                   <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                     11, 12. Sınıf ve Mezun grupları
                   </p>
                 </div>
 
-                {/* 2. Madde: Tek Kartta TYT / AYT Seçilebilir Kurum Ortalaması */}
+                {/* Tek Kartta TYT / AYT Seçilebilir Kurum Ortalaması */}
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -692,25 +763,33 @@ export default function TeacherPanel({
                     Yaklaşan Rehberlik Görüşmeleri
                   </h2>
                   <div className="space-y-2.5">
-                    {appointments.slice(0, 4).map((app) => (
-                      <div
-                        key={app.id}
-                        className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {app.studentName}{' '}
-                            <span className="text-[11px] font-normal text-slate-400">({app.classroom})</span>
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {app.topic}
-                          </p>
+                    {appointments.length === 0 ? (
+                      <p className="text-xs text-slate-400 py-4 text-center">
+                        Planlanmış rehberlik görüşmesi bulunmuyor.
+                      </p>
+                    ) : (
+                      appointments.slice(0, 4).map((app) => (
+                        <div
+                          key={app.id}
+                          className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {app.studentName}{' '}
+                              <span className="text-[11px] font-normal text-slate-400">
+                                ({app.classroom})
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {app.topic}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0">
+                            <Clock className="w-3.5 h-3.5" /> {app.date} • {app.time}
+                          </span>
                         </div>
-                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0">
-                          <Clock className="w-3.5 h-3.5" /> {app.date} • {app.time}
-                        </span>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -718,24 +797,23 @@ export default function TeacherPanel({
           )}
 
           {/* ==========================================
-              2. OPTİK & SONUÇ YÜKLE (DOSYA TABANLI)
+              2. OPTİK & SONUÇ YÜKLE
              ========================================== */}
           {activeTab === 'exams' && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
               <form
                 onSubmit={handleCreateExam}
                 className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-5"
               >
-                <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
+                <div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                     Optik Okuyucu Sonuç Dosyası Yükle
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Sınav üst bilgilerini girin ve optik okuyucudan alınan hazır sonuç dosyasını yükleyin.
+                    Öğrenci optik dosyasını yükleyin; kitapçık türleri (A/B) ve ders netleri sunucu tarafında otomatik ayrıştırılır.
                   </p>
                 </div>
 
-                {/* Genel Sınav Bilgileri */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -763,7 +841,7 @@ export default function TeacherPanel({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       Sınav Türü *
@@ -773,22 +851,8 @@ export default function TeacherPanel({
                       onChange={(e) => setExamType(e.target.value as 'TYT' | 'AYT')}
                       className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     >
-                      <option value="TYT">TYT</option>
-                      <option value="AYT">AYT</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Kitapçık Türü
-                    </label>
-                    <select
-                      value={examBooklet}
-                      onChange={(e) => setExamBooklet(e.target.value as 'A' | 'B')}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                    >
-                      <option value="A">A Kitapçığı</option>
-                      <option value="B">B Kitapçığı</option>
+                      <option value="TYT">TYT (120 Soru)</option>
+                      <option value="AYT">AYT Sayısal (80 Soru)</option>
                     </select>
                   </div>
 
@@ -797,37 +861,91 @@ export default function TeacherPanel({
                       Sınav Tarihi *
                     </label>
                     <input
-                      type="text"
+                      type="date"
                       value={examDate}
                       onChange={(e) => setExamDate(e.target.value)}
-                      placeholder="Örn: 28 Kasım 2026"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     />
                   </div>
                 </div>
 
-                {/* Optik Dosya Yükleme Alanı */}
-                <div className="pt-2">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                    Okunmuş Optik Veri Dosyası (.DAT, .TXT, .CSV, .XLSX) *
-                  </label>
-                  <label className="flex flex-col items-center justify-center p-8 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500 transition cursor-pointer text-center">
-                    <Upload className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mb-2" />
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      {opticalFile
-                        ? `Seçilen Dosya: ${opticalFile.name} (${opticalFile.size})`
-                        : 'Optik okuyucu dosyasını seçmek için tıklayın'}
-                    </span>
-                    <span className="text-[11px] text-slate-400 mt-1">
-                      Öğrenci numaraları ve ders netleri yüklenen dosyadan otomatik ayrıştırılır.
-                    </span>
-                    <input
-                      type="file"
-                      accept=".dat,.txt,.csv,.xlsx,.xls"
-                      onChange={handleOpticalFileChange}
-                      className="hidden"
-                    />
-                  </label>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+                      1. Öğrenci Optik Dosyası (.DAT / .TXT) *
+                    </label>
+                    <label
+                      className={`flex flex-col items-center justify-center p-5 rounded-2xl border-2 border-dashed transition cursor-pointer text-center min-h-36 ${
+                        opticalFile
+                          ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/30'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 hover:border-emerald-500'
+                      }`}
+                    >
+                      <Upload className="w-6 h-6 text-emerald-600 dark:text-emerald-400 mb-2" />
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 break-all">
+                        {opticalFile ? opticalFile.name : 'Optik dosyasını seçin'}
+                      </span>
+                      <span className="text-[11px] text-slate-400 mt-1">
+                        {opticalFile
+                          ? `${Math.max(1, Math.round(opticalFile.size / 1024))} KB • Yüklendi`
+                          : 'Öğrenci no, kitapçık ve şık dizilimleri'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".dat,.txt,.csv"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          setOpticalFile(file);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        2. Cevap Anahtarı <span className="text-slate-400 font-normal">(Opsiyonel)</span>
+                      </label>
+                      {answerKeyFile && (
+                        <button
+                          type="button"
+                          onClick={() => setAnswerKeyFile(null)}
+                          className="text-[11px] font-semibold text-rose-600 hover:underline"
+                        >
+                          Temizle
+                        </button>
+                      )}
+                    </div>
+                    <label
+                      className={`flex flex-col items-center justify-center p-5 rounded-2xl border-2 border-dashed transition cursor-pointer text-center min-h-36 ${
+                        answerKeyFile
+                          ? 'border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/30'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40 hover:border-indigo-400'
+                      }`}
+                    >
+                      <FileCheck2 className="w-6 h-6 text-indigo-600 dark:text-indigo-400 mb-2" />
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 break-all">
+                        {answerKeyFile ? answerKeyFile.name : 'Ayrı cevap anahtarı yükle'}
+                      </span>
+                      <span className="text-[11px] text-slate-400 mt-1">
+                        {answerKeyFile
+                          ? `${Math.max(1, Math.round(answerKeyFile.size / 1024))} KB • Harici anahtar`
+                          : 'Optik dosya içinde anahtar varsa boş bırakın'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".txt,.dat,.csv,.xlsx"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          setAnswerKeyFile(file);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 <button
@@ -839,29 +957,37 @@ export default function TeacherPanel({
                 </button>
               </form>
 
-              {/* Sağ Kolon: Yükleme & Ayrıştırma Özeti */}
-              <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4 h-fit">
+              <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Optik Ayrıştırma Özeti
+                  Sunucu Yükleme Özeti
                 </h3>
                 {opticalFile ? (
                   <div className="space-y-3">
                     <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-900/60">
-                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 block">
-                        Dosya Doğrulandı
+                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 block break-all">
+                        {opticalFile.name}
                       </span>
-                      <span className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 block">
-                        {opticalFile.name} • {opticalFile.studentCount} öğrenci kaydı bulundu
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
+                        Optik veri dosyası gönderime hazır.
                       </span>
                     </div>
+
                     <div className="space-y-2 text-xs">
                       <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
                         <span className="text-slate-500">Sınav Türü:</span>
-                        <span className="font-bold">{examType} ({examBooklet} Kitapçığı)</span>
+                        <span className="font-bold">{examType}</span>
                       </div>
                       <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
-                        <span className="text-slate-500">Yayın Evi:</span>
-                        <span className="font-bold">{examPublisher}</span>
+                        <span className="text-slate-500">Kitapçık Türü:</span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          Otomatik (A / B)
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800">
+                        <span className="text-slate-500">Cevap Anahtarı:</span>
+                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                          {answerKeyFile ? 'Harici Dosyadan' : 'Ana Optik İçinden'}
+                        </span>
                       </div>
                       <div className="flex justify-between py-1.5">
                         <span className="text-slate-500">Sınav Tarihi:</span>
@@ -871,7 +997,7 @@ export default function TeacherPanel({
                   </div>
                 ) : (
                   <div className="p-6 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 text-center text-xs text-slate-400">
-                    Sol taraftan okunmuş optik dosyasını seçtiğinizde öğrenci katılım sayısı ve sınav özeti burada görünür.
+                    Sol taraftan öğrenci optik dosyasını seçtiğinizde sunucuya gönderilecek paket özeti burada görünür.
                   </div>
                 )}
               </div>
@@ -879,10 +1005,10 @@ export default function TeacherPanel({
           )}
 
           {/* ==========================================
-              3. DUYURU YÖNETİMİ (ETÜT KALDIRILDI)
+              3. DUYURU YÖNETİMİ
              ========================================== */}
           {activeTab === 'announcements' && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6" items-start>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
               <form
                 onSubmit={handleAnnouncementSubmit}
                 className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4 h-fit"
@@ -941,13 +1067,13 @@ export default function TeacherPanel({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Duyuru İçeriği *
                   </label>
-                <textarea
+                  <textarea
                     rows={4}
                     value={annMessage}
                     onChange={(e) => setAnnMessage(e.target.value)}
                     placeholder="Öğrencilere iletilecek duyuru metnini yazın..."
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs resize-y max-h-60"
-                />
+                  />
                 </div>
 
                 <button
@@ -999,7 +1125,7 @@ export default function TeacherPanel({
           )}
 
           {/* ==========================================
-              4. ÖĞRENCİ & REHBERLİK YÖNETİMİ
+              4. REHBERLİK YÖNETİMİ
              ========================================== */}
           {activeTab === 'students' && (
             <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-5">
@@ -1041,52 +1167,89 @@ export default function TeacherPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {appointments.map((app) => (
-                      <tr key={app.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-950/60">
-                        <td className="py-3.5 px-4">
-                          <span className="font-bold text-slate-900 dark:text-slate-100 block">
-                            {app.studentName}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            #{app.studentNo} • {app.classroom}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 font-extrabold text-indigo-600 dark:text-indigo-400">
-                          {app.lastNet} Net
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                              app.studentStatus === 'Kritik'
-                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
-                                : app.studentStatus === 'Takip Edilmeli'
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
-                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
-                            }`}
-                          >
-                            {app.studentStatus}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 font-semibold text-slate-700 dark:text-slate-300">
-                          {app.date} • {app.time}
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400 max-w-xs">
-                          {app.topic}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAppointments((prev) => prev.filter((item) => item.id !== app.id))
-                            }
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition"
-                            title="Randevuyu Sil"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                    {appointments.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-400">
+                          Henüz randevu eklenmedi. Sağ üstteki &quot;Yeni Randevu&quot; butonundan SQL&apos;deki bir öğrenciyi seçebilirsiniz.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      appointments.map((app) => {
+                        const liveStudent = dbStudents.find((s) => s.studentNumber === app.studentNo);
+                        const effectiveTarget = liveStudent
+                          ? Number(liveStudent.targetNet) || app.targetNet
+                          : app.targetNet;
+                        const effectiveClass = liveStudent ? liveStudent.classroom : app.classroom;
+                        const { status, percentage } = getDynamicStudentStatus(
+                          app.lastNet,
+                          effectiveTarget
+                        );
+
+                        return (
+                          <tr
+                            key={app.id}
+                            className="hover:bg-slate-50/70 dark:hover:bg-slate-950/60"
+                          >
+                            <td className="py-3.5 px-4">
+                              <span className="font-bold text-slate-900 dark:text-slate-100 block">
+                                {app.studentName}
+                              </span>
+                              <span className="text-[11px] text-slate-400">
+                                #{app.studentNo} • {effectiveClass}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span className="font-extrabold text-indigo-600 dark:text-indigo-400 block">
+                                {app.lastNet > 0 ? `${app.lastNet} Net` : 'Sınav Yok'}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                Hedef: {effectiveTarget} Net
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span
+                                className={`inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                  status === 'Kritik'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                                    : status === 'Takip Edilmeli'
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                    : status === 'İyi'
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                              >
+                                {status}
+                              </span>
+                              {app.lastNet > 0 && (
+                                <span className="block text-[10px] text-slate-400 mt-0.5">
+                                  Hedefin %{percentage}&apos;i
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 font-semibold text-slate-700 dark:text-slate-300">
+                              {app.date} • {app.time}
+                            </td>
+                            <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400 max-w-xs">
+                              {app.topic}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAppointments((prev) =>
+                                    prev.filter((item) => item.id !== app.id)
+                                  )
+                                }
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition"
+                                title="Randevuyu Sil"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1094,7 +1257,134 @@ export default function TeacherPanel({
           )}
 
           {/* ==========================================
-              5. ÖĞRETMEN PROFİL & AYARLAR
+              5. ÖĞRENCİ BİLGİLERİ YÖNETİMİ (SQL SERVER)
+             ========================================== */}
+          {activeTab === 'student-info' && (
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Kayıtlı Öğrenci Bilgileri & Şube Yönetimi
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Öğrencilerin sınıf düzeylerini, şubelerini, numaralarını ve alan bilgilerini güncelleyebilirsiniz.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={fetchStudents}
+                  disabled={studentsLoading}
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${studentsLoading ? 'animate-spin' : ''}`} />
+                  Listeyi Yenile
+                </button>
+              </div>
+
+              {/* Şube Filtresi ve İsim/No Arama */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {availableClassrooms.map((cls) => (
+                    <button
+                      key={cls}
+                      type="button"
+                      onClick={() => setStudentClassFilter(cls)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                        studentClassFilter === cls
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {cls}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Ad, soyad veya numara ara..."
+                    className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* Öğrenci Listesi Tablosu */}
+              <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-bold text-slate-500 uppercase">
+                      <th className="py-3 px-4">Öğrenci No</th>
+                      <th className="py-3 px-4">Ad Soyad</th>
+                      <th className="py-3 px-4">Sınıf Düzeyi</th>
+                      <th className="py-3 px-4">Şube</th>
+                      <th className="py-3 px-4">Bölüm / Alan</th>
+                      <th className="py-3 px-4 text-right">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {studentsLoading ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-400">
+                          Öğrenci kayıtları yükleniyor...
+                        </td>
+                      </tr>
+                    ) : filteredDbStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-400">
+                          Arama kriterine uygun öğrenci kaydı bulunamadı.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredDbStudents.map((st) => (
+                        <tr
+                          key={st.id}
+                          className="hover:bg-slate-50/80 dark:hover:bg-slate-950/60 transition"
+                        >
+                          <td className="py-3.5 px-4 font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                            #{st.studentNumber}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className="font-bold text-slate-900 dark:text-slate-100 block">
+                              {st.fullName}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 font-medium text-slate-700 dark:text-slate-300">
+                            {st.grade}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-900">
+                              {st.classroom}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-slate-600 dark:text-slate-400 font-medium">
+                            {st.track}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openEditStudentModal(st)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-600 text-slate-700 dark:text-slate-200 hover:text-white font-semibold transition"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Düzenle
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* ==========================================
+              6. ÖĞRETMEN PROFİL & AYARLAR
              ========================================== */}
           {activeTab === 'settings' && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1144,7 +1434,8 @@ export default function TeacherPanel({
                       Kurum E-posta Adresi *
                     </label>
                     <input
-                      type="email"
+                      type="text"
+                      inputMode="email"
                       value={profileForm.email}
                       onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
@@ -1178,10 +1469,23 @@ export default function TeacherPanel({
                 <div className="flex justify-end pt-2">
                   <button
                     type="submit"
-                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2"
+                    className={`px-5 py-2.5 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2 ${
+                      profileSaved
+                        ? 'bg-teal-600 shadow-sm'
+                        : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
                   >
-                    <Save className="w-4 h-4" />
-                    Bilgileri Güncelle
+                    {profileSaved ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        Kaydedildi
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-4 h-4" />
+                        Bilgileri Güncelle
+                      </>
+                    )}
                   </button>
                 </div>
               </form>
@@ -1239,15 +1543,139 @@ export default function TeacherPanel({
 
                 <button
                   type="submit"
-                  className="w-full py-2.5 px-4 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs transition"
+                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2 ${
+                    passwordSaved
+                      ? 'bg-emerald-600'
+                      : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800'
+                  }`}
                 >
-                  Şifreyi Güncelle
+                  {passwordSaved ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      Şifre Kaydedildi
+                    </>
+                  ) : (
+                    'Şifreyi Güncelle'
+                  )}
                 </button>
               </form>
             </div>
           )}
         </main>
       </div>
+
+      {/* ==========================================
+          ÖĞRENCİ BİLGİLERİ DÜZENLEME MODALI
+         ========================================== */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full shadow-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
+            <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Öğrenci Bilgilerini Düzenle
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {editingStudent.fullName} ({editingStudent.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateStudent} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Öğrenci Numarası (Optik Kodu) *
+                </label>
+                <input
+                  type="text"
+                  value={editForm.studentNumber}
+                  onChange={(e) =>
+                    setEditForm({ ...editForm, studentNumber: e.target.value })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Sınıf Düzeyi *
+                  </label>
+                  <select
+                    value={editForm.grade}
+                    onChange={(e) => setEditForm({ ...editForm, grade: e.target.value })}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="11. Sınıf">11. Sınıf</option>
+                    <option value="12. Sınıf">12. Sınıf</option>
+                    <option value="Mezun">Mezun</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Şube *
+                  </label>
+                  <select
+                    value={editForm.branchLetter}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, branchLetter: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="A">A Şubesi</option>
+                    <option value="B">B Şubesi</option>
+                    <option value="C">C Şubesi</option>
+                    <option value="D">D Şubesi</option>
+                    <option value="E">E Şubesi</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Bölüm / Alan *
+                </label>
+                <select
+                  value={editForm.track}
+                  onChange={(e) => setEditForm({ ...editForm, track: e.target.value })}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="Sayısal">Sayısal</option>
+                  <option value="Eşit Ağırlık">Eşit Ağırlık</option>
+                  <option value="Sözel">Sözel</option>
+                  <option value="Dil">Dil</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingStudent(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  İptal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingStudent}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition flex items-center gap-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingStudent ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* ==========================================
           YENİ REHBERLİK RANDEVUSU MODALI
@@ -1261,7 +1689,7 @@ export default function TeacherPanel({
                   Yeni Rehberlik Randevusu Oluştur
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  İsimle arayın veya sınıf seçerek öğrenciyi belirleyin.
+                  İsimle arayın veya sınıf seçerek SQL&apos;deki öğrenciyi belirleyin.
                 </p>
               </div>
               <button
@@ -1274,22 +1702,21 @@ export default function TeacherPanel({
             </div>
 
             <form onSubmit={handleCreateAppointment} className="p-5 overflow-y-auto space-y-4">
-              {/* Sınıf Seçimi & İsim Arama */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1">
-                    <Filter className="w-3.5 h-3.5 text-emerald-600" /> Sınıf Seçin
+                    <Filter className="w-3.5 h-3.5 text-emerald-600" /> Şube Seçin
                   </label>
                   <select
                     value={modalClassFilter}
                     onChange={(e) => setModalClassFilter(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold"
                   >
-                    <option value="Tümü">Tüm Sınıflar</option>
-                    <option value="12-A">12-A Sınıfı</option>
-                    <option value="12-B">12-B Sınıfı</option>
-                    <option value="Mezun-A">Mezun-A Sınıfı</option>
-                    <option value="11-A">11-A Sınıfı</option>
+                    {availableClassrooms.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {cls === 'Tümü' ? 'Tüm Şubeler' : `${cls} Şubesi`}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1303,14 +1730,13 @@ export default function TeacherPanel({
                       type="text"
                       value={modalStudentSearch}
                       onChange={(e) => setModalStudentSearch(e.target.value)}
-                      placeholder="İsim yazın..."
+                      placeholder="İsim veya numara yazın..."
                       className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Seçilebilir Öğrenci Listesi */}
               <div>
                 <span className="block text-[11px] font-bold uppercase text-slate-400 mb-1.5">
                   Öğrenci Seçin ({filteredClassroomStudents.length} öğrenci listeleniyor)
@@ -1337,11 +1763,11 @@ export default function TeacherPanel({
                           <div>
                             <span>{st.fullName}</span>
                             <span className="text-[11px] text-slate-400 ml-2">
-                              ({st.classroom} • #{st.studentNo})
+                              ({st.classroom} • #{st.studentNumber})
                             </span>
                           </div>
                           <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                            TYT: {st.tytAvg} • AYT: {st.aytAvg}
+                            Hedef: {Number(st.targetNet) || 95} Net
                           </span>
                         </button>
                       );
@@ -1350,7 +1776,6 @@ export default function TeacherPanel({
                 </div>
               </div>
 
-              {/* Tarih, Saat ve Konu Alanları */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
