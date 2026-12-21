@@ -163,7 +163,11 @@ public class AuthController : ControllerBase
             Track = user.Track,
             TargetNet = user.TargetNet,
             Branch = user.Branch,
-            OfficeRoom = user.OfficeRoom
+            OfficeRoom = user.OfficeRoom,
+            Phone = user.Phone,
+            TargetUniversity = user.TargetUniversity,
+            HideNameInRanking = user.HideNameInRanking,
+            ExamNotifications = user.ExamNotifications
         };
     }
 }

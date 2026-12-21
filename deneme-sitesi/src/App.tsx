@@ -27,7 +27,7 @@ import {
   AlertTriangle,
   ChevronRight,
   Award,
-  Moon, 
+  Moon,
   Sun,
   Settings,
   User,
@@ -38,7 +38,19 @@ import {
 } from 'lucide-react';
 
 import TeacherPanel, { type PortalNotification } from './components/TeacherPanel';
-import { authService, type AuthUser } from './services/api';
+import {
+  authService,
+  profileService,
+  announcementService,
+  appointmentService,
+  examService,
+  studyTaskService,
+  guidanceRequestService,
+  type AuthUser,
+  type ApiAnnouncement,
+  type ApiAppointment,
+  type WeeklyProgressionItem,
+} from './services/api';
 
 // ==========================================
 // 1. TYPESCRIPT VERİ MODELLERİ (INTERFACES)
@@ -46,7 +58,7 @@ import { authService, type AuthUser } from './services/api';
 
 export type StudentGrade = '11. Sınıf' | '12. Sınıf' | 'Mezun';
 export type StudentTrack = 'Sayısal' | 'Eşit Ağırlık' | 'Sözel' | 'Dil';
-  export type ActiveTab = 'dashboard' | 'exams' | 'leaderboard' | 'analysis' | 'guidance' | 'Settings';
+export type ActiveTab = 'dashboard' | 'exams' | 'leaderboard' | 'analysis' | 'guidance' | 'Settings';
 
 export interface UserProfile {
   id: string;
@@ -57,6 +69,7 @@ export interface UserProfile {
   classroom: string;
   studentNumber: string;
   targetNet: number;
+  targetNetAyt: number;
   phone?: string;
   targetUniversity?: string;
   hideNameInRanking?: boolean;
@@ -65,20 +78,21 @@ export interface UserProfile {
 
 export interface QuestionDetail {
   questionNo: number;
-  subject: 'Türkçe' | 'Matematik' | 'Fen Bilimleri' | 'Sosyal Bilimler';
+  subject: string;
   topic: string;
-  studentAnswer: 'A' | 'B' | 'C' | 'D' | 'E' | '-';
-  correctAnswer: 'A' | 'B' | 'C' | 'D' | 'E';
+  studentAnswer: string;
+  correctAnswer: string;
   status: 'correct' | 'wrong' | 'empty';
 }
 
 export interface ExamResult {
   id: string;
+  examId?: number;
   title: string;
   publisher: string;
-  examType: 'TYT' | 'AYT';
+  examType: 'TYT' | 'AYT' | string;
   date: string;
-  booklet: 'A' | 'B';
+  booklet: 'A' | 'B' | string;
   totalNet: number;
   score: number;
   institutionRank: number;
@@ -98,8 +112,8 @@ export interface LeaderboardEntry {
   rank: number;
   previousRank: number;
   fullName: string;
-  grade: StudentGrade;
-  track: StudentTrack;
+  grade: string;
+  track: string;
   turkceNet: number;
   matNet: number;
   fenNet: number;
@@ -128,160 +142,80 @@ export interface StudyTask {
   completed: boolean;
 }
 
-export interface Announcement {
+export interface GuidanceRequest {
   id: string;
-  title: string;
-  date: string;
-  category: 'Sınav' | 'Etüt' | 'Rehberlik';
-  content: string;
-  isImportant: boolean;
+  studentId: string;
+  studentName: string;
+  studentNumber: string;
+  classroom: string;
+  track: StudentTrack;
+  topic: string;
+  preferredSchedule: string;
+  note: string;
+  status: 'Onay Bekliyor' | 'Onaylandı' | 'Reddedildi';
+  createdAt: string;
+}
+
+const STORAGE_KEYS = {
+  READ_NOTIFICATIONS: 'hedef_akademi_read_notifs_v1',
+  CONFIRMED_GUIDANCE: 'hedef_akademi_confirmed_guidance_v2',
+  TARGET_AYT_PREFIX: 'hedef_akademi_target_ayt_v1_',
+};
+
+function getSavedTargetNetAyt(userId: string): number {
+  try {
+    const raw = localStorage.getItem(`${STORAGE_KEYS.TARGET_AYT_PREFIX}${userId}`);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed >= 1 && parsed <= 80 ? parsed : 55;
+  } catch {
+    return 55;
+  }
+}
+
+function saveTargetNetAyt(userId: string, value: number): void {
+  try {
+    localStorage.setItem(`${STORAGE_KEYS.TARGET_AYT_PREFIX}${userId}`, String(value));
+  } catch {
+    // Yoksay
+  }
+}
+
+function mapApiAnnouncementToNotification(
+  item: ApiAnnouncement,
+  readIds: number[]
+): PortalNotification {
+  return {
+    id: item.id,
+    badge: item.badge || 'GENEL',
+    schedule: item.schedule || 'Güncel',
+    title: item.title,
+    message: item.message,
+    time: item.schedule || 'Yeni',
+    type:
+      item.badge === 'SINAV'
+        ? 'exam'
+        : item.badge === 'REHBERLİK'
+        ? 'guidance'
+        : 'announcement',
+    targetTab: item.badge === 'REHBERLİK' ? 'guidance' : item.targetTab || 'exams',
+    read: readIds.includes(item.id),
+  };
 }
 
 // ==========================================
-// 2. ÖRNEK VERİ SETLERİ (MOCK DATA)
-// ==========================================
-
-const MOCK_EXAMS: ExamResult[] = [
-  {
-    id: 'ex-12',
-    title: 'Kurum Geneli TYT Deneme #12',
-    publisher: '345 Yayınları',
-    examType: 'TYT',
-    date: '21 Kasım 2026',
-    booklet: 'A',
-    totalNet: 84.25,
-    score: 418.65,
-    institutionRank: 18,
-    totalParticipants: 340,
-    subjects: [
-      { name: 'Türkçe', correct: 31, wrong: 6, empty: 3, net: 29.5 },
-      { name: 'Matematik', correct: 28, wrong: 4, empty: 8, net: 27.0 },
-      { name: 'Fen Bilimleri', correct: 14, wrong: 4, empty: 2, net: 13.0 },
-      { name: 'Sosyal Bilimler', correct: 16, wrong: 5, empty: 0, net: 14.75 },
-    ],
-    questions: [
-      { questionNo: 1, subject: 'Türkçe', topic: 'Sözcükte Anlam', studentAnswer: 'B', correctAnswer: 'B', status: 'correct' },
-      { questionNo: 2, subject: 'Türkçe', topic: 'Paragrafta Ana Düşünce', studentAnswer: 'D', correctAnswer: 'C', status: 'wrong' },
-      { questionNo: 3, subject: 'Türkçe', topic: 'Ses Bilgisi', studentAnswer: 'A', correctAnswer: 'A', status: 'correct' },
-      { questionNo: 4, subject: 'Türkçe', topic: 'Yazım Kuralları', studentAnswer: 'E', correctAnswer: 'B', status: 'wrong' },
-      { questionNo: 5, subject: 'Türkçe', topic: 'Anlatım Bozuklukları', studentAnswer: '-', correctAnswer: 'D', status: 'empty' },
-      { questionNo: 6, subject: 'Matematik', topic: 'Temel Kavramlar', studentAnswer: 'C', correctAnswer: 'C', status: 'correct' },
-      { questionNo: 7, subject: 'Matematik', topic: 'Fonksiyonlar', studentAnswer: 'A', correctAnswer: 'D', status: 'wrong' },
-      { questionNo: 8, subject: 'Matematik', topic: 'Sayı Problemleri', studentAnswer: 'B', correctAnswer: 'B', status: 'correct' },
-      { questionNo: 9, subject: 'Matematik', topic: 'Olasılık', studentAnswer: '-', correctAnswer: 'E', status: 'empty' },
-      { questionNo: 10, subject: 'Matematik', topic: 'Üçgende Açı', studentAnswer: 'D', correctAnswer: 'D', status: 'correct' },
-      { questionNo: 11, subject: 'Fen Bilimleri', topic: 'Optik', studentAnswer: 'C', correctAnswer: 'A', status: 'wrong' },
-      { questionNo: 12, subject: 'Fen Bilimleri', topic: 'Mol Kavramı', studentAnswer: 'E', correctAnswer: 'E', status: 'correct' },
-      { questionNo: 13, subject: 'Fen Bilimleri', topic: 'Hücre Bölünmeleri', studentAnswer: 'B', correctAnswer: 'B', status: 'correct' },
-      { questionNo: 14, subject: 'Sosyal Bilimler', topic: 'İlk Çağ Uygarlıkları', studentAnswer: 'A', correctAnswer: 'A', status: 'correct' },
-      { questionNo: 15, subject: 'Sosyal Bilimler', topic: 'İklim Bilgisi', studentAnswer: 'D', correctAnswer: 'C', status: 'wrong' },
-    ],
-  },
-  {
-    id: 'ex-11',
-    title: 'Kurum Geneli TYT Deneme #11',
-    publisher: 'Bilgi Sarmal',
-    examType: 'TYT',
-    date: '14 Kasım 2026',
-    booklet: 'B',
-    totalNet: 79.5,
-    score: 402.1,
-    institutionRank: 26,
-    totalParticipants: 335,
-    subjects: [
-      { name: 'Türkçe', correct: 29, wrong: 8, empty: 3, net: 27.0 },
-      { name: 'Matematik', correct: 26, wrong: 4, empty: 10, net: 25.0 },
-      { name: 'Fen Bilimleri', correct: 14, wrong: 2, empty: 4, net: 13.5 },
-      { name: 'Sosyal Bilimler', correct: 15, wrong: 4, empty: 1, net: 14.0 },
-    ],
-    questions: [
-      { questionNo: 1, subject: 'Türkçe', topic: 'Paragrafta Yapı', studentAnswer: 'C', correctAnswer: 'A', status: 'wrong' },
-      { questionNo: 2, subject: 'Matematik', topic: 'Polinomlar', studentAnswer: 'B', correctAnswer: 'D', status: 'wrong' },
-    ],
-  },
-  {
-    id: 'ex-10',
-    title: 'Kurum Geneli TYT Deneme #10',
-    publisher: 'Özdebir Yayınları',
-    examType: 'TYT',
-    date: '07 Kasım 2026',
-    booklet: 'A',
-    totalNet: 76.0,
-    score: 391.4,
-    institutionRank: 34,
-    totalParticipants: 342,
-    subjects: [
-      { name: 'Türkçe', correct: 28, wrong: 8, empty: 4, net: 26.0 },
-      { name: 'Matematik', correct: 25, wrong: 4, empty: 11, net: 24.0 },
-      { name: 'Fen Bilimleri', correct: 13, wrong: 4, empty: 3, net: 12.0 },
-      { name: 'Sosyal Bilimler', correct: 15, wrong: 4, empty: 1, net: 14.0 },
-    ],
-    questions: [],
-  },
-  {
-    id: 'ex-09',
-    title: 'Kurum Geneli AYT Deneme #4',
-    publisher: '3D Yayınları',
-    examType: 'AYT',
-    date: '31 Ekim 2026',
-    booklet: 'A',
-    totalNet: 54.75,
-    score: 388.9,
-    institutionRank: 15,
-    totalParticipants: 210,
-    subjects: [
-      { name: 'AYT Matematik', correct: 29, wrong: 3, empty: 8, net: 28.25 },
-      { name: 'Fizik', correct: 10, wrong: 2, empty: 2, net: 9.5 },
-      { name: 'Kimya', correct: 9, wrong: 2, empty: 2, net: 8.5 },
-      { name: 'Biyoloji', correct: 9, wrong: 2, empty: 2, net: 8.5 },
-    ],
-    questions: [],
-  },
-];
-
-const WEEKLY_PROGRESSION = [
-  { week: 'Hafta 7', studentNet: 68.5, avgNet: 54.2 },
-  { week: 'Hafta 8', studentNet: 71.0, avgNet: 55.8 },
-  { week: 'Hafta 9', studentNet: 74.25, avgNet: 56.1 },
-  { week: 'Hafta 10', studentNet: 76.0, avgNet: 57.5 },
-  { week: 'Hafta 11', studentNet: 79.5, avgNet: 58.0 },
-  { week: 'Hafta 12', studentNet: 84.25, avgNet: 60.4 },
-];
-
-const BASE_LEADERBOARD: LeaderboardEntry[] = [
-  { id: 'u1', rank: 1, previousRank: 2, fullName: 'Zeynep Kaya', grade: 'Mezun', track: 'Sayısal', turkceNet: 37.5, matNet: 38.75, fenNet: 18.75, sosyalNet: 17.5, totalNet: 112.5, score: 486.4 },
-  { id: 'u2', rank: 2, previousRank: 1, fullName: 'Emirhan Demir', grade: '12. Sınıf', track: 'Sayısal', turkceNet: 36.25, matNet: 37.5, fenNet: 19.0, sosyalNet: 17.5, totalNet: 110.25, score: 479.8 },
-  { id: 'u3', rank: 3, previousRank: 5, fullName: 'Selin Yılmaz', grade: 'Mezun', track: 'Eşit Ağırlık', turkceNet: 38.75, matNet: 35.0, fenNet: 15.0, sosyalNet: 18.75, totalNet: 107.5, score: 471.2 },
-  { id: 'u4', rank: 4, previousRank: 3, fullName: 'Caner Öz', grade: '12. Sınıf', track: 'Sayısal', turkceNet: 34.0, matNet: 36.25, fenNet: 17.5, sosyalNet: 16.5, totalNet: 104.25, score: 462.9 },
-  { id: 'u5', rank: 5, previousRank: 8, fullName: 'Elif Naz Arslan', grade: 'Mezun', track: 'Sayısal', turkceNet: 35.0, matNet: 34.0, fenNet: 16.25, sosyalNet: 16.0, totalNet: 101.25, score: 454.1 },
-  { id: 'u6', rank: 12, previousRank: 14, fullName: 'Burak Şahin', grade: '12. Sınıf', track: 'Eşit Ağırlık', turkceNet: 33.5, matNet: 29.0, fenNet: 11.25, sosyalNet: 17.0, totalNet: 90.75, score: 431.5 },
-  { id: 'u7', rank: 17, previousRank: 15, fullName: 'İrem Koç', grade: '11. Sınıf', track: 'Sayısal', turkceNet: 30.0, matNet: 28.5, fenNet: 13.5, sosyalNet: 13.0, totalNet: 85.0, score: 420.1 },
-  { id: 'u8', rank: 19, previousRank: 22, fullName: 'Mert Aydın', grade: 'Mezun', track: 'Sözel', turkceNet: 34.25, matNet: 19.5, fenNet: 10.0, sosyalNet: 18.5, totalNet: 82.25, score: 412.8 },
-];
-
-const TOPIC_ANALYSES: TopicAnalysis[] = [
-  { id: 't1', subject: 'Matematik', topic: 'Fonksiyonlar ve Grafikler', totalQuestions: 15, correct: 6, wrong: 6, empty: 3, riskLevel: 'Kritik' },
-  { id: 't2', subject: 'Türkçe', topic: 'Paragrafta Ana Düşünce & Yapı', totalQuestions: 45, correct: 31, wrong: 11, empty: 3, riskLevel: 'Kritik' },
-  { id: 't3', subject: 'Fizik', topic: 'Optik ve Kırılma', totalQuestions: 10, correct: 4, wrong: 4, empty: 2, riskLevel: 'Kritik' },
-  { id: 't4', subject: 'Matematik', topic: 'Permütasyon - Kombinasyon - Olasılık', totalQuestions: 12, correct: 5, wrong: 3, empty: 4, riskLevel: 'Orta' },
-  { id: 't5', subject: 'Türkçe', topic: 'Yazım Kuralları ve Noktalama', totalQuestions: 18, correct: 12, wrong: 5, empty: 1, riskLevel: 'Orta' },
-  { id: 't6', subject: 'Kimya', topic: 'Mol Kavramı ve Hesaplamalar', totalQuestions: 10, correct: 7, wrong: 2, empty: 1, riskLevel: 'Orta' },
-  { id: 't7', subject: 'Matematik', topic: 'Sayı ve Kesir Problemleri', totalQuestions: 24, correct: 21, wrong: 2, empty: 1, riskLevel: 'İyi' },
-  { id: 't8', subject: 'Biyoloji', topic: 'Hücre Bölünmeleri ve Kalıtım', totalQuestions: 12, correct: 10, wrong: 1, empty: 1, riskLevel: 'İyi' },
-];
-
-
-// ==========================================
-// 3. ANA UYGULAMA BİLEŞENİ (APP)
+// 2. ANA UYGULAMA BİLEŞENİ (APP)
 // ==========================================
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-  return localStorage.getItem('theme') === 'dark';
+    return localStorage.getItem('theme') === 'dark';
   });
 
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [passwordSaved, setPasswordSaved] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const triggerToast = (text: string, type: 'success' | 'error' = 'success') => {
@@ -289,24 +223,23 @@ export default function App() {
     setTimeout(() => setToast(null), 4000);
   };
 
-useEffect(() => {
-  const root = document.documentElement;
-  if (darkMode) {
-    root.classList.add('dark');
-    localStorage.setItem('theme', 'dark');
-  } else {
-    root.classList.remove('dark');
-    localStorage.setItem('theme', 'light');
-  }
-}, [darkMode]);
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+      localStorage.setItem('theme', 'dark');
+    } else {
+      root.classList.remove('dark');
+      localStorage.setItem('theme', 'light');
+    }
+  }, [darkMode]);
 
-useEffect(() => {
+  useEffect(() => {
     let timer: ReturnType<typeof setInterval>;
 
-    // Yedek tarih: İlgili yılın Haziran ayındaki 3. Pazar günü saat 10:15
     const getFallbackYksDate = (year: number) => {
-      const juneFirst = new Date(year, 5, 1); // 5 = Haziran
-      const dayOfWeek = juneFirst.getDay(); // 0 = Pazar
+      const juneFirst = new Date(year, 5, 1);
+      const dayOfWeek = juneFirst.getDay();
       const firstSunday = dayOfWeek === 0 ? 1 : 8 - dayOfWeek;
       const thirdSunday = firstSunday + 14;
       return new Date(year, 5, thirdSunday, 10, 15, 0).getTime();
@@ -330,13 +263,10 @@ useEffect(() => {
 
     const fetchExamDate = async () => {
       const now = new Date();
-      // Haziran geçtiyse bir sonraki yılın tarihini hedef al
       const defaultYear = now.getMonth() > 5 ? now.getFullYear() + 1 : now.getFullYear();
       const fallbackDate = getFallbackYksDate(defaultYear);
 
       try {
-        // Güncel JSON / API adresini buraya yazabilirsin:
-        // Beklenen JSON yapısı: { "label": "2027 YKS", "tytDate": "2027-06-20T10:15:00+03:00" }
         const response = await fetch(
           'https://raw.githubusercontent.com/KULLANICI_ADI/REPO_ADI/main/yks-config.json',
           { cache: 'no-store' }
@@ -352,7 +282,7 @@ useEffect(() => {
           return;
         }
       } catch {
-        // İnternet/JSON hatasında yedek tarihe geçer
+        // Yedek tarihe geçer
       }
 
       startCountdown(fallbackDate, `${defaultYear} YKS`);
@@ -371,12 +301,14 @@ useEffect(() => {
     fullName: string;
     branch: string;
     email: string;
+    phone?: string;
+    officeRoom?: string;
   } | null>(null);
   const [loginRole, setLoginRole] = useState<'student' | 'teacher'>('student');
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authLoading, setAuthLoading] = useState(false);
 
-  // Giriş & Kayıt Form State'leri (DbSeeder'daki gerçek SQL Server hesaplarıyla uyumlu)
+  // Giriş & Kayıt Form State'leri
   const [loginEmail, setLoginEmail] = useState('muhammed@ogrenci.com');
   const [loginPassword, setLoginPassword] = useState('123456');
   const [regFullName, setRegFullName] = useState('');
@@ -389,41 +321,196 @@ useEffect(() => {
   const [regBranch, setRegBranch] = useState('Matematik');
   const [authError, setAuthError] = useState('');
 
-  // Dinamik Sınav Listesi (Öğretmen eklediğinde öğrenci paneli anında güncellenir)
-  const [exams, setExams] = useState<ExamResult[]>(MOCK_EXAMS);
+  // SQL Server'dan Çekilen Canlı Veriler
+  const [exams, setExams] = useState<ExamResult[]>([]);
+  const [weeklyProgression, setWeeklyProgression] = useState<WeeklyProgressionItem[]>([]);
+  const [chartExamType, setChartExamType] = useState<'TYT' | 'AYT'>('TYT');
+  const [targetNetTab, setTargetNetTab] = useState<'TYT' | 'AYT'>('TYT');
+  const [examAvgMap, setExamAvgMap] = useState<Record<number, number>>({});
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardExamType, setLeaderboardExamType] = useState<'TYT' | 'AYT'>('TYT');
+
+  const handleLeaderboardExamTypeChange = async (type: 'TYT' | 'AYT') => {
+    setLeaderboardExamType(type);
+    try {
+      const board = await examService.getLeaderboard(type);
+      setLeaderboard(board);
+    } catch (err) {
+      console.error('Sıralama verisi alınamadı:', err);
+    }
+  };
+  const [topicAnalyses, setTopicAnalyses] = useState<TopicAnalysis[]>([]);
+  const [teacherAppointments, setTeacherAppointments] = useState<ApiAppointment[]>([]);
 
   const handleAddExam = (newExam: ExamResult) => {
     setExams((prev) => [newExam, ...prev]);
+    triggerToast(`"${newExam.title}" sınav sonucu yayınlandı.`);
   };
 
-  const handlePublishAnnouncement = (item: {
+  // Okunmuş bildirim ID'leri
+  const [readNotificationIds, setReadNotificationIds] = useState<number[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.READ_NOTIFICATIONS);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.READ_NOTIFICATIONS, JSON.stringify(readNotificationIds));
+    } catch {
+      // Yoksay
+    }
+  }, [readNotificationIds]);
+
+  // Bildirim & Duyuru Merkezi State'leri (SQL Server Bağlı)
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<PortalNotification[]>([]);
+
+  const handlePublishAnnouncement = async (item: {
     badge: 'SINAV' | 'ETÜT' | 'REHBERLİK' | 'GENEL';
     schedule: string;
     title: string;
     message: string;
     targetTab: 'exams' | 'analysis' | 'guidance';
   }) => {
-    setNotifications((prev) => [
-      {
-        id: Date.now(),
-        badge: item.badge,
-        schedule: item.schedule,
-        title: item.title,
-        message: item.message,
-        time: 'Az önce',
-        type: item.badge === 'SINAV' ? 'exam' : item.badge === 'REHBERLİK' ? 'guidance' : 'announcement',
-        targetTab: item.targetTab,
-        read: false,
-      },
-      ...prev,
-    ]);
+    const created = await announcementService.create({
+      badge: item.badge,
+      schedule: item.schedule,
+      title: item.title,
+      message: item.message,
+      targetTab: item.badge === 'REHBERLİK' ? 'guidance' : item.targetTab || 'exams',
+    });
+
+    const mapped = mapApiAnnouncementToNotification(created, readNotificationIds);
+    setNotifications((prev) => [mapped, ...prev]);
   };
 
-  const handleDeleteAnnouncement = (id: number) => {
+  const handleDeleteAnnouncement = async (id: number) => {
+    await announcementService.remove(id);
     setNotifications((prev) => prev.filter((n) => n.id !== id));
+    triggerToast('Duyuru veritabanından kaldırıldı.');
   };
 
-  // API'den gelen AuthUser verisini React öğrenci/öğretmen state'ine aktaran yardımcı fonksiyon
+  // Rehberlik Katılım Onayları ve SQL Server Bağlı Randevu Talepleri
+  const [confirmedGuidanceKeys, setConfirmedGuidanceKeys] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.CONFIRMED_GUIDANCE);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.CONFIRMED_GUIDANCE, JSON.stringify(confirmedGuidanceKeys));
+    } catch {
+      // Yoksay
+    }
+  }, [confirmedGuidanceKeys]);
+
+  const [guidanceRequests, setGuidanceRequests] = useState<GuidanceRequest[]>([]);
+
+  const [guidanceForm, setGuidanceForm] = useState({
+    topic: 'Deneme Net Analizi & Ders Programı',
+    preferredSchedule: '',
+    note: '',
+  });
+
+  const handleToggleGuidanceConfirm = (key: string) => {
+    setConfirmedGuidanceKeys((prev) => {
+      const exists = prev.includes(key);
+      const next = exists ? prev.filter((item) => item !== key) : [...prev, key];
+      triggerToast(
+        exists
+          ? 'Rehberlik görüşmesi katılım onayı geri alındı.'
+          : 'Rehberlik görüşmesine katılımınız onaylandı.'
+      );
+      return next;
+    });
+  };
+
+  const handleCreateGuidanceRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    if (!guidanceForm.preferredSchedule.trim()) {
+      triggerToast('Lütfen tercih ettiğiniz gün ve saat bilgisini girin.', 'error');
+      return;
+    }
+
+    try {
+      const created = await guidanceRequestService.create({
+        topic: guidanceForm.topic,
+        preferredSchedule: guidanceForm.preferredSchedule.trim(),
+        note: guidanceForm.note.trim(),
+      });
+
+      setGuidanceRequests((prev) => [created, ...prev]);
+      setGuidanceForm({
+        topic: 'Deneme Net Analizi & Ders Programı',
+        preferredSchedule: '',
+        note: '',
+      });
+      triggerToast('Birebir rehberlik randevu talebiniz veritabanına kaydedildi.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Randevu talebi gönderilemedi.';
+      triggerToast(message, 'error');
+    }
+  };
+
+  const handleApproveGuidanceRequest = async (id: string) => {
+    const target = guidanceRequests.find((r) => r.id === id);
+    if (!target) return;
+
+    try {
+      const updated = await guidanceRequestService.updateStatus(id, 'Onaylandı');
+      setGuidanceRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
+
+      try {
+        await handlePublishAnnouncement({
+          badge: 'REHBERLİK',
+          schedule: target.preferredSchedule,
+          title: `Birebir Görüşme: ${target.topic}`,
+          message: `${target.studentName} (${target.classroom}) için talep edilen birebir rehberlik görüşmesi onaylandı.`,
+          targetTab: 'guidance',
+        });
+      } catch {
+        // Duyuru opsiyoneldir
+      }
+
+      triggerToast(`${target.studentName} adlı öğrencinin randevusu onaylandı.`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Randevu onaylanamadı.';
+      triggerToast(message, 'error');
+    }
+  };
+
+  const handleRejectGuidanceRequest = async (id: string) => {
+    try {
+      const updated = await guidanceRequestService.updateStatus(id, 'Reddedildi');
+      setGuidanceRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
+      triggerToast('Randevu talebi reddedildi.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Randevu reddedilemedi.';
+      triggerToast(message, 'error');
+    }
+  };
+
+  const handleDeleteGuidanceRequest = async (id: string) => {
+    try {
+      await guidanceRequestService.remove(id);
+      setGuidanceRequests((prev) => prev.filter((r) => r.id !== id));
+      triggerToast('Randevu talebiniz iptal edildi.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Randevu talebi iptal edilemedi.';
+      triggerToast(message, 'error');
+    }
+  };
+
+  // API'den gelen AuthUser verisini state'e aktarır
   const applyAuthenticatedUser = (user: AuthUser) => {
     if (user.role === 'Teacher') {
       setCurrentUser(null);
@@ -431,6 +518,8 @@ useEffect(() => {
         fullName: user.fullName,
         branch: user.branch || 'Kurum Öğretmeni',
         email: user.email,
+        phone: user.phone,
+        officeRoom: user.officeRoom,
       });
       return;
     }
@@ -445,6 +534,14 @@ useEffect(() => {
       classroom: user.classroom || '12-A',
       studentNumber: user.studentNumber || '',
       targetNet: Number(user.targetNet) || 95,
+      targetNetAyt:
+        Number(user.targetNetAyt) > 0
+          ? Number(user.targetNetAyt)
+          : getSavedTargetNetAyt(String(user.id)),
+      phone: user.phone ?? '',
+      targetUniversity: user.targetUniversity ?? '',
+      hideNameInRanking: Boolean(user.hideNameInRanking),
+      examNotifications: user.examNotifications ?? true,
     });
     setActiveTab('dashboard');
   };
@@ -458,10 +555,113 @@ useEffect(() => {
       .getMe()
       .then((user) => applyAuthenticatedUser(user))
       .catch(() => {
-        // Token süresi dolmuşsa veya geçersizse temizle
         authService.logout();
       });
   }, []);
+
+  // Öğrenci oturum açtığında SQL Server'dan tüm verileri çek
+  useEffect(() => {
+    if (!currentUser) return;
+
+    let isMounted = true;
+    const loadStudentPortalData = async () => {
+      setDashboardLoading(true);
+      try {
+        const [
+          myExams,
+          progression,
+          examOverview,
+          board,
+          topics,
+          announcements,
+          appointments,
+          tasks,
+          requests,
+        ] = await Promise.all([
+          examService.getMyResults(),
+          examService.getWeeklyProgression(),
+          examService.getAll(),
+          examService.getLeaderboard(),
+          examService.getTopicAnalysis(),
+          announcementService.getAll(),
+          appointmentService.getAll(),
+          studyTaskService.getAll(),
+          guidanceRequestService.getAll(),
+        ]);
+
+        if (!isMounted) return;
+        const avgLookup: Record<number, number> = {};
+        examOverview.exams.forEach((ex) => {
+          avgLookup[ex.id] = ex.averageNet;
+        });
+        setExamAvgMap(avgLookup);
+        setExams(myExams);
+        setWeeklyProgression(progression);
+        setLeaderboard(board);
+        setTopicAnalyses(topics);
+        setNotifications(
+          announcements.map((a) => mapApiAnnouncementToNotification(a, readNotificationIds))
+        );
+        setTeacherAppointments(appointments);
+        setStudyTasks(tasks);
+        setGuidanceRequests(requests);
+      } catch (err) {
+        console.error('Öğrenci verileri yüklenirken hata oluştu:', err);
+      } finally {
+        if (isMounted) setDashboardLoading(false);
+      }
+    };
+
+    loadStudentPortalData();
+    return () => {
+      isMounted = false;
+    };
+  }, [currentUser?.id]);
+
+  // Öğretmen oturum açtığında SQL Server'dan duyurular, sınav özetleri ve öğrenci randevu taleplerini çek
+  useEffect(() => {
+    if (!teacherUser) return;
+
+    let isMounted = true;
+    const loadTeacherPortalData = async () => {
+      try {
+        const [announcements, examOverview, requests] = await Promise.all([
+          announcementService.getAll(),
+          examService.getAll(),
+          guidanceRequestService.getAll(),
+        ]);
+
+        if (!isMounted) return;
+        setNotifications(
+          announcements.map((a) => mapApiAnnouncementToNotification(a, readNotificationIds))
+        );
+        setGuidanceRequests(requests);
+        setExams(
+          examOverview.exams.map((ex) => ({
+            id: `ex-${ex.id}`,
+            title: ex.title,
+            publisher: ex.publisher,
+            examType: ex.examType,
+            date: ex.date,
+            booklet: 'A',
+            totalNet: ex.averageNet,
+            score: 0,
+            institutionRank: 1,
+            totalParticipants: ex.totalParticipants,
+            subjects: [],
+            questions: [],
+          }))
+        );
+      } catch (err) {
+        console.error('Öğretmen portal verileri alınamadı:', err);
+      }
+    };
+
+    loadTeacherPortalData();
+    return () => {
+      isMounted = false;
+    };
+  }, [teacherUser?.email]);
 
   // Portal Navigasyon ve Etkileşim State'leri
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -474,14 +674,10 @@ useEffect(() => {
   const [leaderboardSearch, setLeaderboardSearch] = useState('');
   const [examTypeFilter, setExamTypeFilter] = useState<'Tümü' | 'TYT' | 'AYT'>('Tümü');
 
-  // Konu Analizi & Haftalık Çalışma Planı State'leri
+  // Konu Analizi & Haftalık Çalışma Planı (SQL Server Bağlı)
   const [topicSubjectFilter, setTopicSubjectFilter] = useState<string>('Tümü');
-  const [studyTasks, setStudyTasks] = useState<StudyTask[]>([
-    { id: 'st-1', subject: 'Matematik', topic: 'Fonksiyonlar ve Grafikler (3 Test)', duration: '90 dk', completed: false },
-    { id: 'st-2', subject: 'Türkçe', topic: 'Paragraf Deneme Analizi (20 Soru)', duration: '45 dk', completed: true },
-  ]);
+  const [studyTasks, setStudyTasks] = useState<StudyTask[]>([]);
 
-  // Doğru / Yanlış / Boş sayısına göre otomatik durum ve önerilen etüt süresi
   const getTopicStatusAndDuration = (correct: number, wrong: number, blank: number) => {
     const total = correct + wrong + blank;
     const accuracy = total > 0 ? (correct / total) * 100 : 0;
@@ -503,6 +699,7 @@ useEffect(() => {
     grade: '12. Sınıf' as StudentGrade,
     track: 'Sayısal' as StudentTrack,
     targetNet: 95,
+    targetNetAyt: 55,
     phone: '',
     targetUniversity: '',
     hideNameInRanking: false,
@@ -511,59 +708,20 @@ useEffect(() => {
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
   const [settingsFeedback, setSettingsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Bildirim Merkezi State'leri
-  const [isNotifOpen, setIsNotifOpen] = useState(false);
-  
-  const [notifications, setNotifications] = useState<PortalNotification[]>([
-    {
-      id: 1,
-      badge: 'SINAV' as const,
-      schedule: 'Cumartesi • 09:30',
-      title: 'Hafta Sonu Türkiye Geneli TYT Deneme Sınavı',
-      message:
-        'Tüm 12. sınıf ve mezun gruplarımızın en geç saat 09:15’te kimlikleriyle birlikte sınav salonlarında hazır bulunmaları gerekmektedir.',
-      time: '15 dk önce',
-      type: 'exam' as 'exam' | 'guidance' | 'announcement',
-      targetTab: 'exams' as const,
-      read: false,
-    },
-    {
-      id: 2,
-      badge: 'ETÜT' as const,
-      schedule: 'Pazartesi • 16:30',
-      title: 'Matematik & Geometri Ek Soru Çözüm Etüdü',
-      message:
-        'Fonksiyonlar ve Üçgenler konularında eksiği olan öğrencilerimiz 3. kat etüt salonuna isim yazdırabilir.',
-      time: '2 saat önce',
-      type: 'announcement' as 'exam' | 'guidance' | 'announcement',
-      targetTab: 'analysis' as const,
-      read: false,
-    },
-    {
-      id: 3,
-      badge: 'REHBERLİK' as const,
-      schedule: 'Çarşamba • 14:00',
-      title: 'Birebir Rehberlik ve Net Takip Görüşmeleri',
-      message:
-        'Son 4 denemenin net analizine göre haftalık çalışma programı güncellemesi yapılacaktır.',
-      time: 'Dün',
-      type: 'guidance' as 'exam' | 'guidance' | 'announcement',
-      targetTab: 'analysis' as const,
-      read: false,
-    },
-  ]);
-
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
 
   const handleMarkAllRead = () => {
+    const allIds = notifications.map((n) => n.id);
+    setReadNotificationIds((prev) => Array.from(new Set([...prev, ...allIds])));
     setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
   };
 
-  const handleNotificationClick = (notif: (typeof notifications)[number]) => {
+  const handleNotificationClick = (notif: PortalNotification) => {
+    setReadNotificationIds((prev) => (prev.includes(notif.id) ? prev : [...prev, notif.id]));
     setNotifications((prev) =>
       prev.map((item) => (item.id === notif.id ? { ...item, read: true } : item))
     );
-    setActiveTab(notif.badge === 'REHBERLİK' ? 'guidance' : notif.targetTab);
+    setActiveTab(notif.badge === 'REHBERLİK' ? 'guidance' : notif.targetTab || 'dashboard');
     setIsNotifOpen(false);
   };
 
@@ -576,7 +734,6 @@ useEffect(() => {
     examLabel: 'YKS',
   });
 
-  // Kullanıcı giriş yaptığında veya Ayarlar sekmesi açıldığında formu mevcut bilgilerle doldur
   useEffect(() => {
     if (currentUser) {
       setSettingsForm({
@@ -586,6 +743,7 @@ useEffect(() => {
         grade: currentUser.grade,
         track: currentUser.track,
         targetNet: currentUser.targetNet,
+        targetNetAyt: currentUser.targetNetAyt,
         phone: currentUser.phone || '',
         targetUniversity: currentUser.targetUniversity || '',
         hideNameInRanking: currentUser.hideNameInRanking || false,
@@ -594,41 +752,77 @@ useEffect(() => {
     }
   }, [currentUser, activeTab]);
 
-  // Kişisel ve Akademik Ayarları Kaydetme
-  const handleSaveSettings = (e: React.FormEvent) => {
+  // Kişisel, Akademik ve KVKK Ayarlarını SQL Server'a Kaydetme
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
 
-    if (!settingsForm.fullName.trim() || !settingsForm.email.trim() || !settingsForm.studentNumber.trim()) {
-      setSettingsFeedback({ type: 'error', text: 'Ad Soyad, E-posta ve Öğrenci Numarası alanları boş bırakılamaz.' });
+    setSettingsFeedback(null);
+
+    if (!settingsForm.fullName.trim() || !settingsForm.email.trim()) {
+      setSettingsFeedback({
+        type: 'error',
+        text: 'Ad Soyad ve E-posta alanları boş bırakılamaz.',
+      });
       return;
     }
 
     const safeTargetNet = Math.min(120, Math.max(1, Number(settingsForm.targetNet) || 95));
+    const safeTargetNetAyt = Math.min(80, Math.max(1, Number(settingsForm.targetNetAyt) || 55));
 
-    setCurrentUser({
-      ...currentUser,
-      fullName: settingsForm.fullName.trim(),
-      email: settingsForm.email.trim(),
-      studentNumber: settingsForm.studentNumber.trim(),
-      grade: settingsForm.grade,
-      track: settingsForm.track,
-      targetNet: safeTargetNet,
-      phone: settingsForm.phone.trim(),
-      targetUniversity: settingsForm.targetUniversity.trim(),
-      hideNameInRanking: settingsForm.hideNameInRanking,
-      examNotifications: settingsForm.examNotifications,
-    });
+    setSavingSettings(true);
+    try {
+      const updated = await profileService.updateProfile({
+        fullName: settingsForm.fullName.trim(),
+        email: settingsForm.email.trim(),
+        phone: settingsForm.phone.trim(),
+        targetNet: safeTargetNet,
+        targetNetAyt: safeTargetNetAyt,
+        targetUniversity: settingsForm.targetUniversity.trim(),
+        hideNameInRanking: settingsForm.hideNameInRanking,
+        examNotifications: settingsForm.examNotifications,
+      });
 
-    setSettingsSaved(true);
-    setTimeout(() => setSettingsSaved(false), 2500);
-    triggerToast('Profil ve hedef ayarlarınız başarıyla kaydedildi.');
+      const resolvedTargetNetAyt =
+        Number(updated.targetNetAyt) > 0 ? Number(updated.targetNetAyt) : safeTargetNetAyt;
+      saveTargetNetAyt(currentUser.id, resolvedTargetNetAyt);
+
+      setCurrentUser({
+        ...currentUser,
+        fullName: updated.fullName,
+        email: updated.email,
+        phone: updated.phone ?? '',
+        targetNet: Number(updated.targetNet) || safeTargetNet,
+        targetNetAyt: resolvedTargetNetAyt,
+        targetUniversity: updated.targetUniversity ?? '',
+        hideNameInRanking: Boolean(updated.hideNameInRanking),
+        examNotifications: updated.examNotifications ?? true,
+      });
+
+      const refreshedBoard = await examService.getLeaderboard();
+      setLeaderboard(refreshedBoard);
+
+      setSettingsSaved(true);
+      setTimeout(() => setSettingsSaved(false), 2500);
+      triggerToast('Profil, KVKK ve hedef ayarlarınız veritabanına kaydedildi.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Ayarlar kaydedilirken bir hata oluştu.';
+      setSettingsFeedback({ type: 'error', text: message });
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
-  // Şifre Güncelleme
-  const handlePasswordUpdate = (e: React.FormEvent) => {
+  // Şifre Güncelleme (SQL Server Bağlı)
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!passwordForm.current || passwordForm.next.length < 6) {
+    setSettingsFeedback(null);
+
+    if (!passwordForm.current.trim()) {
+      setSettingsFeedback({ type: 'error', text: 'Lütfen mevcut şifrenizi girin.' });
+      return;
+    }
+    if (passwordForm.next.length < 6) {
       setSettingsFeedback({ type: 'error', text: 'Yeni şifreniz en az 6 karakter olmalıdır.' });
       return;
     }
@@ -636,12 +830,27 @@ useEffect(() => {
       setSettingsFeedback({ type: 'error', text: 'Yeni şifreler birbiriyle eşleşmiyor.' });
       return;
     }
-    setPasswordSaved(true);
-    setTimeout(() => setPasswordSaved(false), 2500);
-    triggerToast('Hesap şifreniz başarıyla güncellendi.');
+    if (passwordForm.current === passwordForm.next) {
+      setSettingsFeedback({ type: 'error', text: 'Yeni şifreniz mevcut şifrenizle aynı olamaz.' });
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await profileService.changePassword(passwordForm.current, passwordForm.next);
+      setPasswordForm({ current: '', next: '', confirm: '' });
+      setPasswordSaved(true);
+      setTimeout(() => setPasswordSaved(false), 2500);
+      triggerToast('Hesap şifreniz başarıyla güncellendi.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Şifre güncellenemedi.';
+      setSettingsFeedback({ type: 'error', text: message });
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
-  // Demo Öğrenci Girişi (SQL Server'daki Muhammed Sena Parsak hesabıyla gerçek token alır)
+  // Demo Öğrenci Girişi
   const handleDemoLogin = async () => {
     setAuthError('');
     setAuthLoading(true);
@@ -659,7 +868,7 @@ useEffect(() => {
     }
   };
 
-  // Demo Öğretmen Girişi (SQL Server'daki Selim Karahan hesabıyla gerçek token alır)
+  // Demo Öğretmen Girişi
   const handleDemoTeacherLogin = async () => {
     setAuthError('');
     setAuthLoading(true);
@@ -701,7 +910,7 @@ useEffect(() => {
     }
   };
 
-  // Kayıt Ol Formu -> POST /api/auth/register (Yeni kaydı doğrudan SQL Server'a yazar)
+  // Kayıt Ol Formu -> POST /api/auth/register
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regFullName.trim() || !regEmail.trim() || !regPassword.trim()) {
@@ -734,7 +943,7 @@ useEffect(() => {
         track: loginRole === 'student' ? regTrack : undefined,
         branch: loginRole === 'teacher' ? regBranch : undefined,
       });
-      
+
       applyAuthenticatedUser(user);
     } catch (err: any) {
       setAuthError(err.message || 'Kayıt işlemi başarısız oldu.');
@@ -743,101 +952,168 @@ useEffect(() => {
     }
   };
 
-  // Giriş yapan kullanıcıyı kurum sıralamasına dinamik yerleştirme
+  // Kurum Sıralaması Filtreleme
   const fullLeaderboard = useMemo(() => {
-    if (!currentUser) return BASE_LEADERBOARD;
-    const userRow: LeaderboardEntry = {
-      id: currentUser.id,
-      rank: 18,
-      previousRank: 26,
-      fullName: currentUser.hideNameInRanking
-  ? currentUser.fullName
-      .split(' ')
-      .map((part, i) => (i === 0 ? part : `${part[0]}.`))
-      .join(' ')
-  : currentUser.fullName,
-      grade: currentUser.grade,
-      track: currentUser.track,
-      turkceNet: 29.5,
-      matNet: 27.0,
-      fenNet: 13.0,
-      sosyalNet: 14.75,
-      totalNet: 84.25,
-      score: 418.65,
-      isCurrentUser: true,
-    };
-
-    const combined = [...BASE_LEADERBOARD, userRow].sort((a, b) => a.rank - b.rank);
-    return combined.filter((item) => {
-      const matchesTrack = leaderboardTrackFilter === 'Tümü' || item.track === leaderboardTrackFilter;
-      const matchesSearch = item.fullName.toLowerCase().includes(leaderboardSearch.toLowerCase());
+    return leaderboard.filter((item) => {
+      const matchesTrack =
+        leaderboardTrackFilter === 'Tümü' || item.track === leaderboardTrackFilter;
+      const matchesSearch = item.fullName
+        .toLowerCase()
+        .includes(leaderboardSearch.toLowerCase().trim());
       return matchesTrack && matchesSearch;
     });
-  }, [currentUser, leaderboardTrackFilter, leaderboardSearch]);
+  }, [leaderboard, leaderboardTrackFilter, leaderboardSearch]);
 
-  // Konu Analizi Filtreleme
+  // Haftalık Net Gelişim Grafiği (TYT / AYT Dinamik Veri Seti)
+  const chartProgressionData = useMemo(() => {
+    const filtered = [...exams]
+      .filter((e) => e.examType === chartExamType)
+      .reverse()
+      .slice(-8);
+
+    if (filtered.length > 0) {
+      return filtered.map((exam, idx) => {
+        const matchedWeekly =
+          chartExamType === 'TYT'
+            ? weeklyProgression.find((w) => w.examTitle === exam.title)
+            : undefined;
+        const avgNet =
+          (exam.examId !== undefined && examAvgMap[exam.examId] !== undefined
+            ? examAvgMap[exam.examId]
+            : matchedWeekly?.avgNet) ?? exam.totalNet;
+
+        return {
+          week: `Deneme #${idx + 1}`,
+          examTitle: exam.title,
+          studentNet: exam.totalNet,
+          avgNet,
+        };
+      });
+    }
+
+    if (chartExamType === 'TYT') {
+      return weeklyProgression;
+    }
+
+    return [];
+  }, [exams, chartExamType, examAvgMap, weeklyProgression]);
+
+  // Konu Analizi Ders Seçenekleri ve Filtreleme
+  const topicSubjectOptions = useMemo(() => {
+    const subjects = Array.from(new Set(topicAnalyses.map((t) => t.subject).filter(Boolean)));
+    return subjects.length > 0
+      ? ['Tümü', ...subjects]
+      : ['Tümü', 'Matematik', 'Türkçe', 'Fizik', 'Kimya', 'Biyoloji'];
+  }, [topicAnalyses]);
+
   const filteredTopics = useMemo(() => {
-    if (topicSubjectFilter === 'Tümü') return TOPIC_ANALYSES;
-    return TOPIC_ANALYSES.filter((t) => t.subject === topicSubjectFilter);
-  }, [topicSubjectFilter]);
+    if (topicSubjectFilter === 'Tümü') return topicAnalyses;
+    return topicAnalyses.filter((t) => t.subject === topicSubjectFilter);
+  }, [topicAnalyses, topicSubjectFilter]);
 
-  // Haftalık Çalışma Planına Görev Ekleme
-  const handleAddStudyTask = (item: {
+  // Haftalık Çalışma Planına Görev Ekleme (SQL Server Bağlı)
+  const handleAddStudyTask = async (item: {
     subject: string;
     topic: string;
     correct: number;
     wrong: number;
     empty: number;
   }) => {
-    if (studyTasks.some((t) => t.topic.includes(item.topic))) return;
+    if (studyTasks.some((t) => t.topic === item.topic)) return;
     const { duration } = getTopicStatusAndDuration(item.correct, item.wrong, item.empty);
 
-    setStudyTasks((prev) => [
-      ...prev,
-      {
-        id: `st-${Date.now()}`,
+    try {
+      const created = await studyTaskService.create({
         subject: item.subject,
         topic: item.topic,
         duration: `${duration} dk`,
-        completed: false,
-      },
-    ]);
+      });
+      setStudyTasks((prev) => [created, ...prev]);
+      triggerToast(`"${item.topic}" çalışma planına eklendi.`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Görev eklenemedi.';
+      triggerToast(message, 'error');
+    }
   };
 
-  const toggleTaskComplete = (id: string) => {
-    setStudyTasks((prev) => prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t)));
+  const toggleTaskComplete = async (id: string) => {
+    try {
+      const updated = await studyTaskService.toggle(id);
+      setStudyTasks((prev) => prev.map((t) => (t.id === id ? updated : t)));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Görev durumu güncellenemedi.';
+      triggerToast(message, 'error');
+    }
   };
 
-  const deleteTask = (id: string) => {
-    setStudyTasks((prev) => prev.filter((t) => t.id !== id));
+  const deleteTask = async (id: string) => {
+    try {
+      await studyTaskService.remove(id);
+      setStudyTasks((prev) => prev.filter((t) => t.id !== id));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Görev silinemedi.';
+      triggerToast(message, 'error');
+    }
   };
 
   // Öğretmen oturumu açıksa doğrudan Öğretmen Panelini göster
- if (teacherUser) {
-  return (
-    <TeacherPanel
-      teacherName={teacherUser.fullName}
-      teacherBranch={teacherUser.branch}
-      teacherEmail={teacherUser.email}
-      onUpdateTeacher={(updated) => setTeacherUser(updated)}
-      yksCountdown={yksCountdown}
-      darkMode={darkMode}
-      setDarkMode={setDarkMode}
-      onLogout={() => {
-        authService.logout();
-        setTeacherUser(null);
-      }}
-      exams={exams}
-      onAddExam={handleAddExam}
-      notifications={notifications}
-      onPublishAnnouncement={handlePublishAnnouncement}
-      onDeleteAnnouncement={handleDeleteAnnouncement}
-    />
-  );
-}
+  if (teacherUser) {
+    return (
+      <TeacherPanel
+        teacherName={teacherUser.fullName}
+        teacherBranch={teacherUser.branch}
+        teacherEmail={teacherUser.email}
+        teacherPhone={teacherUser.phone}
+        teacherRoom={teacherUser.officeRoom}
+        onUpdateTeacher={(updated) => setTeacherUser(updated)}
+        yksCountdown={yksCountdown}
+        darkMode={darkMode}
+        setDarkMode={setDarkMode}
+        onLogout={() => {
+          authService.logout();
+          setTeacherUser(null);
+          setExams([]);
+          setNotifications([]);
+          setGuidanceRequests([]);
+        }}
+        exams={exams}
+        onAddExam={handleAddExam}
+        onExamUploaded={async () => {
+          try {
+            const overview = await examService.getAll();
+            setExams(
+              overview.exams.map((ex) => ({
+                id: `ex-${ex.id}`,
+                examId: ex.id,
+                title: ex.title,
+                publisher: ex.publisher,
+                examType: ex.examType,
+                date: ex.date,
+                booklet: 'A',
+                totalNet: ex.averageNet,
+                score: 0,
+                institutionRank: 1,
+                totalParticipants: ex.totalParticipants,
+                subjects: [],
+                questions: [],
+              }))
+            );
+          } catch {
+            // Sessizce geç
+          }
+        }}
+        notifications={notifications}
+        onPublishAnnouncement={handlePublishAnnouncement}
+        onDeleteAnnouncement={handleDeleteAnnouncement}
+        guidanceRequests={guidanceRequests}
+        onApproveGuidanceRequest={handleApproveGuidanceRequest}
+        onRejectGuidanceRequest={handleRejectGuidanceRequest}
+      />
+    );
+  }
 
   // ==========================================
-  // 4. GİRİŞ & KAYIT EKRANI (AUTH VIEW)
+  // 3. GİRİŞ & KAYIT EKRANI (AUTH VIEW)
   // ==========================================
   if (!currentUser) {
     return (
@@ -894,9 +1170,8 @@ useEffect(() => {
           </div>
         </div>
 
-        {/* Sağ Form Alanı */}
+        {/* Giriş Sayfası Sağ alan*/}
         <div className="lg:w-7/12 flex flex-col items-center justify-center p-6 sm:p-12 relative">
-          {/* Giriş & Kayıt Ekranı Tema Değiştirici */}
           <button
             type="button"
             onClick={() => setDarkMode(!darkMode)}
@@ -917,7 +1192,6 @@ useEffect(() => {
           </button>
 
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-xl shadow-slate-200/70 dark:shadow-slate-900/70 border border-slate-100 dark:border-slate-800 p-7 sm:p-9">
-            {/* Tab Geçişi: Giriş Yap / Kayıt Ol */}
             <div className="grid grid-cols-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl mb-7">
               <button
                 type="button"
@@ -959,7 +1233,6 @@ useEffect(() => {
 
             {authMode === 'login' ? (
               <form onSubmit={handleLoginSubmit} className="space-y-4">
-                {/* Rol Seçici: Öğrenci / Öğretmen */}
                 <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
                   <button
                     type="button"
@@ -1032,13 +1305,18 @@ useEffect(() => {
 
                 <button
                   type="submit"
-                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-sm transition shadow-sm ${
+                  disabled={authLoading}
+                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-sm transition shadow-sm disabled:opacity-60 ${
                     loginRole === 'teacher'
                       ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200 dark:shadow-none'
                       : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200 dark:shadow-none'
                   }`}
                 >
-                  {loginRole === 'teacher' ? 'Yönetim Paneline Giriş Yap' : 'Portala Giriş Yap'}
+                  {authLoading
+                    ? 'Giriş Yapılıyor...'
+                    : loginRole === 'teacher'
+                    ? 'Yönetim Paneline Giriş Yap'
+                    : 'Portala Giriş Yap'}
                 </button>
 
                 <div className="relative my-5">
@@ -1053,8 +1331,9 @@ useEffect(() => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
+                    disabled={authLoading}
                     onClick={handleDemoLogin}
-                    className="w-full py-2.5 px-3 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5"
+                    className="w-full py-2.5 px-3 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5 disabled:opacity-60"
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     Demo Öğrenci
@@ -1062,8 +1341,9 @@ useEffect(() => {
 
                   <button
                     type="button"
+                    disabled={authLoading}
                     onClick={handleDemoTeacherLogin}
-                    className="w-full py-2.5 px-3 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5"
+                    className="w-full py-2.5 px-3 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5 disabled:opacity-60"
                   >
                     <Shield className="w-3.5 h-3.5 shrink-0" />
                     Demo Öğretmen
@@ -1072,7 +1352,6 @@ useEffect(() => {
               </form>
             ) : (
               <form onSubmit={handleRegisterSubmit} className="space-y-4">
-                {/* Rol Seçici: Öğrenci / Öğretmen */}
                 <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
                   <button
                     type="button"
@@ -1148,8 +1427,7 @@ useEffect(() => {
                 </div>
 
                 {loginRole === 'student' ? (
-                <div className="space-y-4">
-                  {/* 1. Satır: Öğrenci Numarası (Sol) & Sınıf Düzeyi (Sağ) */}
+                  <div className="space-y-4">
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -1180,7 +1458,6 @@ useEffect(() => {
                       </div>
                     </div>
 
-                    {/* 2. Satır: Şube (Sol) & Bölüm / Alan (Sağ) */}
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -1217,8 +1494,8 @@ useEffect(() => {
                         </select>
                       </div>
                     </div>
-                </div>
-              ) : (
+                  </div>
+                ) : (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       Branş / Görev Alanı *
@@ -1256,13 +1533,16 @@ useEffect(() => {
 
                 <button
                   type="submit"
-                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-sm transition shadow-sm ${
+                  disabled={authLoading}
+                  className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-sm transition shadow-sm disabled:opacity-60 ${
                     loginRole === 'teacher'
                       ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200 dark:shadow-none'
                       : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200 dark:shadow-none'
                   }`}
                 >
-                  {loginRole === 'teacher'
+                  {authLoading
+                    ? 'Kaydediliyor...'
+                    : loginRole === 'teacher'
                     ? 'Öğretmen Kaydını Tamamla ve Panele Geç'
                     : 'Öğrenci Kaydını Tamamla ve Panele Geç'}
                 </button>
@@ -1275,21 +1555,63 @@ useEffect(() => {
   }
 
   // ==========================================
-  // 5. ÖĞRENCİ PORTALI ANA DÜZENİ (LAYOUT)
+  // 4. ÖĞRENCİ PORTALI ANA DÜZENİ (LAYOUT)
   // ==========================================
-  const latestExam = exams[0];
-  const netDiff = exams.length > 1 ? +(exams[0].totalNet - exams[1].totalNet).toFixed(2) : 0;
-  const targetPercentage = Math.min(100, Math.round((latestExam.totalNet / currentUser.targetNet) * 100));
+  const latestExam = exams[0] || null;
+  const previousSameTypeExam = latestExam
+    ? exams.slice(1).find((e) => e.examType === latestExam.examType) || null
+    : null;
+  const hasPreviousSameType = previousSameTypeExam !== null;
+  const netDiff =
+    latestExam && previousSameTypeExam
+      ? +(latestExam.totalNet - previousSameTypeExam.totalNet).toFixed(2)
+      : 0;
+  const scoreDiff =
+    latestExam && previousSameTypeExam
+      ? +(latestExam.score - previousSameTypeExam.score).toFixed(2)
+      : 0;
+  const activeTargetNet =
+    targetNetTab === 'AYT'
+      ? currentUser.targetNetAyt || 55
+      : currentUser.targetNet || 95;
+  const latestExamForTarget =
+    exams.find((e) => e.examType === targetNetTab) || null;
+  const targetPercentage = latestExamForTarget
+    ? Math.min(100, Math.max(0, Math.round((latestExamForTarget.totalNet / activeTargetNet) * 100)))
+    : 0;
+  const myLeaderboardEntry = leaderboard.find((row) => row.isCurrentUser);
+  const rankDiff = myLeaderboardEntry
+    ? myLeaderboardEntry.previousRank - myLeaderboardEntry.rank
+    : 0;
 
-  const navItems: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [ 
-  { id: 'dashboard', label: 'Genel Bakış', icon: <LayoutDashboard className="w-5 h-5" /> },
-  { id: 'exams', label: 'Deneme Sonuçlarım', icon: <FileText className="w-5 h-5" /> },
-  { id: 'leaderboard', label: 'Haftalık Kurum Sıralaması', icon: <Trophy className="w-5 h-5" /> },
-  { id: 'analysis', label: 'Konu Analizi & Plan', icon: <BarChart3 className="w-5 h-5" /> },
-  { id: 'guidance', label: 'Rehberlik & Randevularım', icon: <Calendar className="w-5 h-5" /> },
-  { id: 'Settings', label: 'Profil & Ayarlar', icon: <Settings className="w-5 h-5" /> },
-];
+  const navItems: { id: ActiveTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'dashboard', label: 'Genel Bakış', icon: <LayoutDashboard className="w-5 h-5" /> },
+    { id: 'exams', label: 'Deneme Sonuçlarım', icon: <FileText className="w-5 h-5" /> },
+    { id: 'leaderboard', label: 'Haftalık Kurum Sıralaması', icon: <Trophy className="w-5 h-5" /> },
+    { id: 'analysis', label: 'Konu Analizi & Plan', icon: <BarChart3 className="w-5 h-5" /> },
+    { id: 'guidance', label: 'Rehberlik & Randevularım', icon: <Calendar className="w-5 h-5" /> },
+    { id: 'Settings', label: 'Profil & Ayarlar', icon: <Settings className="w-5 h-5" /> },
+  ];
 
+  // Öğretmen tarafından doğrudan oluşturulan randevular + REHBERLİK duyuruları tek listede birleşir
+  const plannedMeetings = [
+    ...teacherAppointments.map((a) => ({
+      key: `appt-${a.id}`,
+      badge: 'BİREBİR RANDEVU',
+      schedule: `${a.date} • ${a.time}`,
+      title: a.topic,
+      message: `${a.teacherName} ile planlanan birebir rehberlik görüşmesi.`,
+    })),
+    ...notifications
+      .filter((n) => n.badge === 'REHBERLİK')
+      .map((n) => ({
+        key: `ann-${n.id}`,
+        badge: 'REHBERLİK',
+        schedule: n.schedule,
+        title: n.title,
+        message: n.message,
+      })),
+  ];
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex font-sans text-slate-800 dark:text-slate-200">
@@ -1303,52 +1625,59 @@ useEffect(() => {
 
       {/* Sol Yan Menü (Sidebar) */}
       <aside
-          className={`fixed lg:sticky lg:top-0 lg:h-screen inset-y-0 left-0 z-40 w-68 bg-white dark:bg-slate-900 border-r border-slate-200/80 flex flex-col justify-between transition-transform duration-200 ${
+        className={`fixed lg:sticky lg:top-0 lg:h-screen inset-y-0 left-0 z-40 w-68 bg-white dark:bg-slate-900 border-r border-slate-200/80 dark:border-slate-800 flex flex-col justify-between transition-transform duration-200 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         <div>
-          {/* Kurum Başlığı */}
           <div className="h-16 px-6 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-sm">
                 <GraduationCap className="w-5 h-5" />
               </div>
               <div>
-                <span className="font-bold text-slate-900 dark:text-slate-100 text-base block leading-none">Hedef Akademi</span>
+                <span className="font-bold text-slate-900 dark:text-slate-100 text-base block leading-none">
+                  Hedef Akademi
+                </span>
                 <span className="text-[11px] text-slate-400 font-medium">Öğrenci Takip Sistemi</span>
               </div>
             </div>
-            <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400 hover:text-slate-600">
+            <button
+              onClick={() => setMobileMenuOpen(false)}
+              className="lg:hidden text-slate-400 hover:text-slate-600"
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
 
-          {/* Öğrenci Özet Kartı */}
-          <div className="p-4 m-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/60">
+          <div className="p-4 m-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-sm shrink-0">
                 {currentUser.fullName
-                  .split(' ')
+                  .trim()
+                  .split(/\s+/)
                   .map((n) => n[0])
                   .slice(0, 2)
                   .join('')
                   .toUpperCase()}
               </div>
               <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{currentUser.fullName}</p>
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {currentUser.fullName}
+                </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {currentUser.grade} • {currentUser.track}
                 </p>
               </div>
             </div>
-            <div className="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
               <span>Öğrenci No:</span>
-              <span className="font-mono font-semibold text-slate-700">#{currentUser.studentNumber}</span>
+              <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                #{currentUser.studentNumber}
+              </span>
             </div>
           </div>
 
-          {/* Menü Linkleri */}
           <nav className="px-3 space-y-1">
             {navItems.map((item) => {
               const isActive = activeTab === item.id;
@@ -1361,11 +1690,13 @@ useEffect(() => {
                   }}
                   className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
                     isActive
-                      ? 'bg-indigo-50 text-indigo-700 font-semibold shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-50 dark:bg-slate-950 hover:text-slate-900 dark:text-slate-100'
+                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
-                  <span className={isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'}>{item.icon}</span>
+                  <span className={isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'}>
+                    {item.icon}
+                  </span>
                   {item.label}
                 </button>
               );
@@ -1373,14 +1704,21 @@ useEffect(() => {
           </nav>
         </div>
 
-        {/* Çıkış Butonu */}
         <div className="p-4 border-t border-slate-100 dark:border-slate-800">
           <button
             onClick={() => {
               authService.logout();
               setCurrentUser(null);
+              setExams([]);
+              setWeeklyProgression([]);
+              setLeaderboard([]);
+              setTopicAnalyses([]);
+              setNotifications([]);
+              setTeacherAppointments([]);
+              setStudyTasks([]);
+              setGuidanceRequests([]);
             }}
-            className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-rose-600 hover:bg-rose-50 transition"
+            className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
           >
             <LogOut className="w-4 h-4" />
             Çıkış Yap
@@ -1390,7 +1728,6 @@ useEffect(() => {
 
       {/* Sağ Ana İçerik Alanı */}
       <div className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
-        {/* Üst Header */}
         <header className="h-16 bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-8 flex items-center justify-between gap-2 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1405,7 +1742,6 @@ useEffect(() => {
             </h1>
           </div>
 
-          {/* Üst Bar Orta Alan: Canlı YKS Geri Sayım (Sadece Masaüstü) */}
           <div className="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 shrink-0">
             <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
               {yksCountdown.examLabel}&apos;ye Kalan:
@@ -1438,7 +1774,7 @@ useEffect(() => {
               >
                 <Bell className="w-4 h-4" />
                 {unreadNotifCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 min-w-4.5 h-4.5 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
                     {unreadNotifCount}
                   </span>
                 )}
@@ -1446,14 +1782,12 @@ useEffect(() => {
 
               {isNotifOpen && (
                 <>
-                  {/* Dışarı tıklayınca kapatma katmanı */}
                   <div
                     className="fixed inset-0 z-30"
                     onClick={() => setIsNotifOpen(false)}
                   />
 
-                  {/* Açılır Bildirim Kutusu */}
-                  <div className="fixed left-3 right-3 top-[68px] sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 z-40 overflow-hidden">
+                  <div className="fixed left-3 right-3 top-17 sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-96 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 z-40 overflow-hidden">
                     <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -1505,7 +1839,7 @@ useEffect(() => {
                                 {notif.message}
                               </p>
                               <span className="text-[10px] text-slate-400 mt-1 block">
-                                {notif.time}
+                                {notif.schedule}
                               </span>
                             </div>
                           </button>
@@ -1528,7 +1862,7 @@ useEffect(() => {
           </div>
         </header>
 
-        {/* Mobil Görünüm İçin YKS Geri Sayım Şeridi (Sadece Telefonda Görünür) */}
+        {/* Mobil Görünüm İçin YKS Geri Sayım Şeridi */}
         <div className="md:hidden px-4 py-2 bg-indigo-50/80 dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
           <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
             {yksCountdown.examLabel}&apos;ye Kalan
@@ -1553,44 +1887,114 @@ useEffect(() => {
              ========================================== */}
           {activeTab === 'dashboard' && (
             <>
-              {/* Hoş Geldin & Özet KPI Kartları */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    <span>SON DENEME NETİ (TYT)</span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 flex items-center gap-0.5">
-                      <ArrowUpRight className="w-3.5 h-3.5" /> +{netDiff}
-                    </span>
+                    <span>SON DENEME NETİ {latestExam ? `(${latestExam.examType})` : ''}</span>
+                    {latestExam && hasPreviousSameType && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full flex items-center gap-0.5 ${
+                          netDiff >= 0
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {netDiff >= 0 ? (
+                          <>
+                            <ArrowUpRight className="w-3.5 h-3.5" /> +{netDiff}
+                          </>
+                        ) : (
+                          <>
+                            <ArrowDownRight className="w-3.5 h-3.5" /> {netDiff}
+                          </>
+                        )}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-3 flex items-baseline gap-2">
-                    <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100">{latestExam.totalNet}</span>
-                    <span className="text-xs text-slate-400">/ 120 Net</span>
+                    <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {latestExam ? latestExam.totalNet : '0'}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      / {latestExam?.examType === 'AYT' ? '80 Net' : '120 Net'}
+                    </span>
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 truncate">{latestExam.title}</p>
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {latestExam ? latestExam.title : 'Henüz deneme sonucu yüklenmedi'}
+                  </p>
                 </div>
 
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
                     <span>KURUM GENELİ SIRALAMA</span>
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 flex items-center gap-0.5">
-                      <ArrowUpRight className="w-3.5 h-3.5" /> 8 Sıra
-                    </span>
+                    {latestExam && rankDiff !== 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full flex items-center gap-0.5 ${
+                          rankDiff > 0
+                            ? 'bg-indigo-50 text-indigo-700'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {rankDiff > 0 ? (
+                          <>
+                            <ArrowUpRight className="w-3.5 h-3.5" /> {rankDiff} Sıra
+                          </>
+                        ) : (
+                          <>
+                            <ArrowDownRight className="w-3.5 h-3.5" /> {Math.abs(rankDiff)} Sıra
+                          </>
+                        )}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-3 flex items-baseline gap-2">
-                    <span className="text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">{latestExam.institutionRank}.</span>
-                    <span className="text-xs text-slate-400">/ {latestExam.totalParticipants} Öğrenci</span>
+                    <span className="text-3xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                      {latestExam ? `${latestExam.institutionRank}.` : '-'}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      / {latestExam ? `${latestExam.totalParticipants} Öğrenci` : '0 Öğrenci'}
+                    </span>
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">İlk %6 dilim içerisindesin</p>
+                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                    {latestExam && latestExam.totalParticipants > 0
+                      ? `İlk %${Math.max(
+                          1,
+                          Math.round((latestExam.institutionRank / latestExam.totalParticipants) * 100)
+                        )} dilim içerisindesin`
+                      : 'Sıralama için sınav bekleniyor'}
+                  </p>
                 </div>
 
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                     <span>HEDEF NET İLERLEMESİ</span>
-                    <span className="text-indigo-600 font-bold">%{targetPercentage}</span>
+                    <div className="flex items-center gap-1.5">
+                      <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                        {(['TYT', 'AYT'] as const).map((type) => (
+                          <button
+                            key={type}
+                            type="button"
+                            onClick={() => setTargetNetTab(type)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition ${
+                              targetNetTab === type
+                                ? 'bg-indigo-600 text-white shadow-xs'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {type}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-indigo-600 dark:text-indigo-400 font-bold">
+                        %{targetPercentage}
+                      </span>
+                    </div>
                   </div>
                   <div className="mt-3 flex items-baseline gap-2">
-                    <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100">{currentUser.targetNet}</span>
-                    <span className="text-xs text-slate-400">Hedef Net</span>
+                    <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {activeTargetNet}
+                    </span>
+                    <span className="text-xs text-slate-400">Hedef {targetNetTab} Neti</span>
                   </div>
                   <div className="mt-3 w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                     <div
@@ -1602,28 +2006,67 @@ useEffect(() => {
 
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    <span>TAHMİNİ TYT PUANI</span>
+                    <span>TAHMİNİ {latestExam?.examType || 'TYT'} PUANI</span>
                     <Award className="w-4 h-4 text-amber-500" />
                   </div>
                   <div className="mt-3 flex items-baseline gap-2">
-                    <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100">{latestExam.score}</span>
+                    <span className="text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {latestExam ? latestExam.score : '0'}
+                    </span>
                     <span className="text-xs text-slate-400">Ham Puan</span>
                   </div>
-                  <p className="mt-2 text-xs text-emerald-600 font-medium">Geçen haftaya göre +16.55 puan</p>
+                  <p
+                    className={`mt-2 text-xs font-medium ${
+                      !hasPreviousSameType
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : scoreDiff >= 0
+                        ? 'text-emerald-600'
+                        : 'text-rose-600'
+                    }`}
+                  >
+                    {latestExam && hasPreviousSameType
+                      ? `Önceki ${latestExam.examType} denemesine göre ${
+                          scoreDiff >= 0 ? `+${scoreDiff}` : scoreDiff
+                        } puan`
+                      : latestExam
+                      ? `İlk ${latestExam.examType} deneme puanın hesaplandı`
+                      : 'Puan hesaplaması bekleniyor'}
+                  </p>
                 </div>
               </div>
 
               {/* Orta Bölüm: Haftalık Net Grafiği + Duyurular */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* Haftalık Net Gelişim Grafiği (SVG) */}
                 <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
                     <div>
-                      <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Haftalık Net Gelişim Grafiği</h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Son 6 hafta TYT deneme netlerin ve kurum ortalaması</p>
+                      <div className="flex items-center gap-2.5">
+                        <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                          Haftalık Net Gelişim Grafiği
+                        </h2>
+                        <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                          {(['TYT', 'AYT'] as const).map((type) => (
+                            <button
+                              key={type}
+                              type="button"
+                              onClick={() => setChartExamType(type)}
+                              className={`px-2.5 py-0.5 rounded-md text-[11px] font-extrabold transition ${
+                                chartExamType === type
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              {type}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Katıldığın {chartExamType} deneme netlerin ve kurum ortalaması
+                      </p>
                     </div>
                     <div className="flex items-center gap-4 text-xs font-medium">
-                      <span className="flex items-center gap-1.5 text-indigo-700">
+                      <span className="flex items-center gap-1.5 text-indigo-700 dark:text-indigo-400">
                         <span className="w-3 h-3 rounded-full bg-indigo-600 inline-block" /> Senin Netin
                       </span>
                       <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
@@ -1632,139 +2075,213 @@ useEffect(() => {
                     </div>
                   </div>
 
-                  {/* Responsive SVG Çizgi Grafik */}
-                  <div className="w-full overflow-x-auto">
-                    <svg viewBox="0 0 600 220" className="w-full h-56 overflow-visible">
-                      {/* Yatay Kılavuz Çizgiler */}
-                      {[40, 60, 80, 100].map((val) => {
-                        const y = 190 - ((val - 30) / 80) * 160;
-                        return (
-                          <g key={val}>
-                            <line x1="40" y1={y} x2="580" y2={y} stroke="#f1f5f9" strokeWidth="1.5" />
-                            <text x="10" y={y + 4} className="fill-slate-400 text-[11px]">
-                              {val}
-                            </text>
-                          </g>
-                        );
-                      })}
+                  {chartProgressionData.length === 0 ? (
+                    <div className="h-56 flex items-center justify-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-400 text-center px-4">
+                      {dashboardLoading
+                        ? 'Net gelişim verileri yükleniyor...'
+                        : `Grafik oluşturulabilmesi için sistemde kayıtlı en az 1 ${chartExamType} deneme sonucunuz bulunmalıdır.`}
+                    </div>
+                  ) : (() => {
+                    const chartMaxNet = chartExamType === 'AYT' ? 80 : 120;
+                    const yTicks = chartExamType === 'AYT' ? [20, 40, 60, 80] : [30, 60, 90, 120];
+                    return (
+                      <div className="w-full overflow-x-auto">
+                        <svg viewBox="0 0 600 220" className="w-full h-56 overflow-visible">
+                          {yTicks.map((val) => {
+                            const y = 190 - (val / chartMaxNet) * 160;
+                            return (
+                              <g key={val}>
+                                <line
+                                  x1="40"
+                                  y1={y}
+                                  x2="580"
+                                  y2={y}
+                                  stroke={darkMode ? '#1e293b' : '#f1f5f9'}
+                                  strokeWidth="1.5"
+                                />
+                                <text x="10" y={y + 4} className="fill-slate-400 text-[11px]">
+                                  {val}
+                                </text>
+                              </g>
+                            );
+                          })}
 
-                      {/* Kurum Ortalaması Çizgisi */}
-                      <polyline
-                        fill="none"
-                        stroke="#cbd5e1"
-                        strokeWidth="2.5"
-                        strokeDasharray="5,5"
-                        points={WEEKLY_PROGRESSION.map((d, i) => {
-                          const x = 65 + i * 98;
-                          const y = 190 - ((d.avgNet - 30) / 80) * 160;
-                          return `${x},${y}`;
-                        }).join(' ')}
-                      />
+                          {chartProgressionData.length > 1 && (
+                            <>
+                              <polyline
+                                fill="none"
+                                stroke="#cbd5e1"
+                                strokeWidth="2.5"
+                                strokeDasharray="5,5"
+                                points={chartProgressionData
+                                  .map((d, i) => {
+                                    const stepX = 500 / (chartProgressionData.length - 1);
+                                    const x = 65 + i * stepX;
+                                    const y =
+                                      190 -
+                                      (Math.max(0, Math.min(chartMaxNet, d.avgNet)) / chartMaxNet) *
+                                        160;
+                                    return `${x},${y}`;
+                                  })
+                                  .join(' ')}
+                              />
 
-                      {/* Öğrenci Net Çizgisi */}
-                      <polyline
-                        fill="none"
-                        stroke="#4f46e5"
-                        strokeWidth="3.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        points={WEEKLY_PROGRESSION.map((d, i) => {
-                          const x = 65 + i * 98;
-                          const y = 190 - ((d.studentNet - 30) / 80) * 160;
-                          return `${x},${y}`;
-                        }).join(' ')}
-                      />
+                              <polyline
+                                fill="none"
+                                stroke="#4f46e5"
+                                strokeWidth="3.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                points={chartProgressionData
+                                  .map((d, i) => {
+                                    const stepX = 500 / (chartProgressionData.length - 1);
+                                    const x = 65 + i * stepX;
+                                    const y =
+                                      190 -
+                                      (Math.max(0, Math.min(chartMaxNet, d.studentNet)) /
+                                        chartMaxNet) *
+                                        160;
+                                    return `${x},${y}`;
+                                  })
+                                  .join(' ')}
+                              />
+                            </>
+                          )}
 
-                      {/* Veri Noktaları ve Etiketler */}
-                      {WEEKLY_PROGRESSION.map((d, i) => {
-                        const x = 65 + i * 98;
-                        const y = 190 - ((d.studentNet - 30) / 80) * 160;
-                        return (
-                          <g key={d.week}>
-                            <circle cx={x} cy={y} r="5.5" className="fill-indigo-600 stroke-white stroke-2" />
-                            <text
-                              x={x}
-                              y={y - 11}
-                              textAnchor="middle"
-                              className="fill-indigo-900 text-[11px] font-bold"
-                            >
-                              {d.studentNet}
-                            </text>
-                            <text x={x} y="212" textAnchor="middle" className="fill-slate-500 text-[11px]">
-                              {d.week}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  </div>
+                          {chartProgressionData.map((d, i) => {
+                            const stepX =
+                              chartProgressionData.length > 1
+                                ? 500 / (chartProgressionData.length - 1)
+                                : 0;
+                            const x = chartProgressionData.length > 1 ? 65 + i * stepX : 310;
+                            const y =
+                              190 -
+                              (Math.max(0, Math.min(chartMaxNet, d.studentNet)) / chartMaxNet) *
+                                160;
+                            const avgY =
+                              190 -
+                              (Math.max(0, Math.min(chartMaxNet, d.avgNet)) / chartMaxNet) * 160;
+                            return (
+                              <g key={`${d.week}-${i}`}>
+                                <title>{`${d.examTitle} • Senin Netin: ${d.studentNet} | Kurum Ort: ${d.avgNet}`}</title>
+                                <circle cx={x} cy={avgY} r="3.5" className="fill-slate-400" />
+                                <circle
+                                  cx={x}
+                                  cy={y}
+                                  r="5.5"
+                                  className="fill-indigo-600 stroke-white stroke-2"
+                                />
+                                <text
+                                  x={x}
+                                  y={y - 11}
+                                  textAnchor="middle"
+                                  className="fill-indigo-900 dark:fill-indigo-200 text-[11px] font-bold"
+                                >
+                                  {d.studentNet}
+                                </text>
+                                <text
+                                  x={x}
+                                  y="212"
+                                  textAnchor="middle"
+                                  className="fill-slate-500 text-[11px]"
+                                >
+                                  {d.week}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                {/* Kurum Duyuruları (Bildirim Sistemiyle Senkron) */}
+                {/* Kurum Duyuruları */}
                 <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
                   <div>
-                    <div className="flex items-center justify-between mb-4">
+                    <div className="flex items-center justify-between gap-2 mb-4">
                       <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                         Kurum Duyuruları
                       </h3>
-                      {unreadNotifCount > 0 ? (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
-                          {unreadNotifCount} Yeni
-                        </span>
-                      ) : (
-                        <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                          Tümü Okundu
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {unreadNotifCount > 0 ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleMarkAllRead}
+                              className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                            >
+                              Okundu yap
+                            </button>
+                            <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                              {unreadNotifCount} Yeni
+                            </span>
+                          </>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                            Tümü Okundu
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="space-y-3">
-                      {notifications.map((item) => {
-                        const badgeStyle =
-                          item.badge === 'SINAV'
-                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-400'
-                            : item.badge === 'ETÜT'
-                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-400'
-                            : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-400';
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-400">
+                        Aktif kurum duyurusu bulunmuyor.
+                      </div>
+                    ) : (
+                      <div className="space-y-3 max-h-85 overflow-y-auto pr-0.5">
+                        {notifications.map((item) => {
+                          const badgeStyle =
+                            item.badge === 'SINAV'
+                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-400'
+                              : item.badge === 'ETÜT'
+                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-400'
+                              : item.badge === 'REHBERLİK'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-400'
+                              : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-400';
 
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleNotificationClick(item)}
-                            className={`w-full text-left p-4 rounded-xl border transition group ${
-                              !item.read
-                                ? 'bg-slate-50/90 dark:bg-slate-950 border-indigo-200/80 dark:border-indigo-900/60 hover:border-indigo-400'
-                                : 'bg-slate-50/40 dark:bg-slate-950/50 border-slate-100 dark:border-slate-800 opacity-75 hover:opacity-100'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 mb-1.5">
-                              <div className="flex items-center gap-2">
-                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${badgeStyle}`}>
-                                  {item.badge}
-                                </span>
-                                {!item.read && (
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleNotificationClick(item)}
+                              className={`w-full text-left p-4 rounded-xl border transition group ${
+                                !item.read
+                                  ? 'bg-slate-50/90 dark:bg-slate-950 border-indigo-200/80 dark:border-indigo-900/60 hover:border-indigo-400'
+                                  : 'bg-slate-50/40 dark:bg-slate-950/50 border-slate-100 dark:border-slate-800 opacity-75 hover:opacity-100'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <div className="flex items-center gap-2">
                                   <span
-                                    className="w-2 h-2 rounded-full bg-indigo-600"
-                                    title="Okunmadı"
-                                  />
-                                )}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${badgeStyle}`}
+                                  >
+                                    {item.badge}
+                                  </span>
+                                  {!item.read && (
+                                    <span
+                                      className="w-2 h-2 rounded-full bg-indigo-600"
+                                      title="Okunmadı"
+                                    />
+                                  )}
+                                </div>
+                                <span className="text-[11px] font-medium text-slate-400">
+                                  {item.schedule}
+                                </span>
                               </div>
-                              <span className="text-[11px] font-medium text-slate-400">
-                                {item.schedule}
-                              </span>
-                            </div>
 
-                            <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
-                              {item.title}
-                            </h4>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                              {item.message}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
+                                {item.title}
+                              </h4>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                                {item.message}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1773,42 +2290,66 @@ useEffect(() => {
               <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                 <div className="flex items-center justify-between mb-5">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Son Deneme Ders Bazlı Net Dağılımı</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{latestExam.title} • {latestExam.date}</p>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      Son Deneme Ders Bazlı Net Dağılımı
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {latestExam
+                        ? `${latestExam.title} • ${latestExam.date}`
+                        : 'Henüz katıldığınız deneme sınavı bulunmuyor'}
+                    </p>
                   </div>
-                  <button
-                    onClick={() => {
-                      setSelectedExamModal(latestExam);
-                      setModalSubjectFilter('Tümü');
-                    }}
-                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 flex items-center gap-1"
-                  >
-                    Dijital Optik Karneyi Aç <ChevronRight className="w-4 h-4" />
-                  </button>
+                  {latestExam && (
+                    <button
+                      onClick={() => {
+                        setSelectedExamModal(latestExam);
+                        setModalSubjectFilter('Tümü');
+                      }}
+                      className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 flex items-center gap-1"
+                    >
+                      Dijital Optik Karneyi Aç <ChevronRight className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {latestExam.subjects.map((sub) => {
-                    const maxQ = sub.correct + sub.wrong + sub.empty;
-                    const pct = Math.max(0, Math.round((sub.net / maxQ) * 100));
-                    return (
-                      <div key={sub.name} className="p-4 rounded-xl border border-slate-200/70 bg-slate-50 dark:bg-slate-950/50">
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-sm font-bold text-slate-800 dark:text-slate-200">{sub.name}</span>
-                          <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400">{sub.net} Net</span>
+                {!latestExam ? (
+                  <div className="p-8 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                    Öğretmeniniz optik sonuçlarınızı yüklediğinde ders bazlı net dağılımınız burada otomatik olarak görünecektir.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {latestExam.subjects.map((sub) => {
+                      const maxQ = sub.correct + sub.wrong + sub.empty;
+                      const pct = maxQ > 0 ? Math.max(0, Math.round((sub.net / maxQ) * 100)) : 0;
+                      return (
+                        <div
+                          key={sub.name}
+                          className="p-4 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50"
+                        >
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                              {sub.name}
+                            </span>
+                            <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
+                              {sub.net} Net
+                            </span>
+                          </div>
+                          <div className="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden mb-3">
+                            <div
+                              className="h-full bg-indigo-600 rounded-full"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                            <span className="text-emerald-600 font-semibold">{sub.correct} D</span>
+                            <span className="text-rose-600 font-semibold">{sub.wrong} Y</span>
+                            <span>{sub.empty} B</span>
+                          </div>
                         </div>
-                        <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden mb-3">
-                          <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                          <span className="text-emerald-600 font-semibold">{sub.correct} D</span>
-                          <span className="text-rose-600 font-semibold">{sub.wrong} Y</span>
-                          <span>{sub.empty} B</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -1818,10 +2359,11 @@ useEffect(() => {
              ========================================== */}
           {activeTab === 'exams' && (
             <div className="space-y-4">
-              {/* 1. BURAYA: Verdiğin Tümü / TYT / AYT filtre başlık kutusu */}
               <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Katıldığım Deneme Sınavları</h2>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Katıldığım Deneme Sınavları
+                  </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Deneme sonuçlarını Tümü, TYT veya AYT olarak filtreleyebilirsin.
                   </p>
@@ -1845,75 +2387,98 @@ useEffect(() => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {MOCK_EXAMS
-                  .filter((exam) => examTypeFilter === 'Tümü' || exam.examType === examTypeFilter)
-                  .map((exam) => (
-                    <div
-                      key={exam.id}
-                      className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:border-indigo-300 transition flex flex-col justify-between"
-                    >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-3">
-                        <span
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
-                            exam.examType === 'TYT'
-                              ? 'bg-indigo-100 text-indigo-700'
-                              : 'bg-purple-100 text-purple-700'
-                          }`}
-                        >
-                          {exam.examType} • Kitapçık {exam.booklet}
-                        </span>
-                        <span className="text-xs text-slate-400 flex items-center gap-1">
-                          <Calendar className="w-3.5 h-3.5" /> {exam.date}
-                        </span>
-                      </div>
-
-                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{exam.title}</h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{exam.publisher}</p>
-
-                      <div className="grid grid-cols-3 gap-2 my-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 text-center">
+              {exams.filter((exam) => examTypeFilter === 'Tümü' || exam.examType === examTypeFilter)
+                .length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 p-8 rounded-2xl border border-slate-200/80 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {exams.length === 0
+                    ? 'Henüz sistemde kayıtlı deneme sınavı sonucunuz bulunmuyor.'
+                    : `Seçilen filtreye (${examTypeFilter}) uygun deneme sınavı sonucu bulunamadı.`}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {exams
+                    .filter((exam) => examTypeFilter === 'Tümü' || exam.examType === examTypeFilter)
+                    .map((exam) => (
+                      <div
+                        key={exam.id}
+                        className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs hover:border-indigo-300 transition flex flex-col justify-between"
+                      >
                         <div>
-                          <span className="text-[11px] text-slate-400 block">Toplam Net</span>
-                          <span className="text-base font-extrabold text-indigo-600 dark:text-indigo-400">{exam.totalNet}</span>
-                        </div>
-                        <div className="border-x border-slate-200">
-                          <span className="text-[11px] text-slate-400 block">Kurum Sırası</span>
-                          <span className="text-base font-extrabold text-slate-800 dark:text-slate-200">
-                            {exam.institutionRank}/{exam.totalParticipants}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[11px] text-slate-400 block">Puan</span>
-                          <span className="text-base font-extrabold text-emerald-600">{exam.score}</span>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 mb-5">
-                        {exam.subjects.map((s) => (
-                          <div key={s.name} className="flex items-center justify-between text-xs">
-                            <span className="text-slate-600 font-medium">{s.name}</span>
-                            <span className="text-slate-800 dark:text-slate-200 font-semibold">
-                              {s.correct}D {s.wrong}Y • <strong className="text-indigo-600 dark:text-indigo-400">{s.net} Net</strong>
+                          <div className="flex items-center justify-between gap-2 mb-3">
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                                exam.examType === 'TYT'
+                                  ? 'bg-indigo-100 text-indigo-700'
+                                  : 'bg-purple-100 text-purple-700'
+                              }`}
+                            >
+                              {exam.examType} • Kitapçık {exam.booklet}
+                            </span>
+                            <span className="text-xs text-slate-400 flex items-center gap-1">
+                              <Calendar className="w-3.5 h-3.5" /> {exam.date}
                             </span>
                           </div>
-                        ))}
-                      </div>
-                    </div>
 
-                    <button
-                      onClick={() => {
-                        setSelectedExamModal(exam);
-                        setModalSubjectFilter('Tümü');
-                      }}
-                      className="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2"
-                    >
-                      <BookOpen className="w-4 h-4" />
-                      Dijital Optik Karne & Yanlış Soruları Gör
-                    </button>
-                  </div>
-                ))}
-              </div>
+                          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                            {exam.title}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {exam.publisher}
+                          </p>
+
+                          <div className="grid grid-cols-3 gap-2 my-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 text-center">
+                            <div>
+                              <span className="text-[11px] text-slate-400 block">Toplam Net</span>
+                              <span className="text-base font-extrabold text-indigo-600 dark:text-indigo-400">
+                                {exam.totalNet}
+                              </span>
+                            </div>
+                            <div className="border-x border-slate-200 dark:border-slate-800">
+                              <span className="text-[11px] text-slate-400 block">Kurum Sırası</span>
+                              <span className="text-base font-extrabold text-slate-800 dark:text-slate-200">
+                                {exam.institutionRank}/{exam.totalParticipants}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[11px] text-slate-400 block">Puan</span>
+                              <span className="text-base font-extrabold text-emerald-600">
+                                {exam.score}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 mb-5">
+                            {exam.subjects.map((s) => (
+                              <div key={s.name} className="flex items-center justify-between text-xs">
+                                <span className="text-slate-600 dark:text-slate-400 font-medium">
+                                  {s.name}
+                                </span>
+                                <span className="text-slate-800 dark:text-slate-200 font-semibold">
+                                  {s.correct}D {s.wrong}Y •{' '}
+                                  <strong className="text-indigo-600 dark:text-indigo-400">
+                                    {s.net} Net
+                                  </strong>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => {
+                            setSelectedExamModal(exam);
+                            setModalSubjectFilter('Tümü');
+                          }}
+                          className="w-full py-2.5 px-4 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-600 text-indigo-700 dark:text-indigo-300 hover:text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2"
+                        >
+                          <BookOpen className="w-4 h-4" />
+                          Dijital Optik Karne & Yanlış Soruları Gör
+                        </button>
+                      </div>
+                    ))}
+                </div>
+                
+              )}
             </div>
           )}
 
@@ -1922,9 +2487,25 @@ useEffect(() => {
              ========================================== */}
           {activeTab === 'leaderboard' && (
             <div className="space-y-6">
-              {/* Filtre & Arama Alanı */}
               <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* TYT / AYT Sıralama Seçici */}
+                  <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 mr-1">
+                    {(['TYT', 'AYT'] as const).map((type) => (
+                      <button
+                        key={type}
+                        onClick={() => handleLeaderboardExamTypeChange(type)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                          leaderboardExamType === type
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {type}
+                      </button>
+                    ))}
+                  </div>
+
                   {['Tümü', 'Sayısal', 'Eşit Ağırlık', 'Sözel'].map((track) => (
                     <button
                       key={track}
@@ -1932,7 +2513,7 @@ useEffect(() => {
                       className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition ${
                         leaderboardTrackFilter === track
                           ? 'bg-indigo-600 text-white shadow-xs'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 hover:bg-slate-200'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
                       }`}
                     >
                       {track}
@@ -1947,114 +2528,146 @@ useEffect(() => {
                     value={leaderboardSearch}
                     onChange={(e) => setLeaderboardSearch(e.target.value)}
                     placeholder="Öğrenci adı ara..."
-                    className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-indigo-500"
+                    className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:border-indigo-500"
                   />
                 </div>
               </div>
 
-              {/* İlk 3 Öğrenci Podyumu */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {BASE_LEADERBOARD.slice(0, 3).map((topStudent, index) => {
-                  const badgeColors = [
-                    'bg-amber-100 text-amber-800 border-amber-300',
-                    'bg-slate-100 dark:bg-slate-800 text-slate-700 border-slate-300',
-                    'bg-orange-100 text-orange-800 border-orange-300',
-                  ];
-                  return (
-                    <div
-                      key={topStudent.id}
-                      className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center gap-4"
-                    >
+              {leaderboard.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {leaderboard.slice(0, 3).map((topStudent, index) => {
+                    const badgeColors = [
+                      'bg-amber-100 text-amber-800 border-amber-300',
+                      'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700',
+                      'bg-orange-100 text-orange-800 border-orange-300',
+                    ];
+                    return (
                       <div
-                        className={`w-12 h-12 rounded-2xl border flex items-center justify-center font-extrabold text-lg shrink-0 ${badgeColors[index]}`}
+                        key={topStudent.id}
+                        className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center gap-4"
                       >
-                        #{topStudent.rank}
+                        <div
+                          className={`w-12 h-12 rounded-2xl border flex items-center justify-center font-extrabold text-lg shrink-0 ${badgeColors[index]}`}
+                        >
+                          #{topStudent.rank}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {topStudent.fullName}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {topStudent.grade} • {topStudent.track}
+                          </p>
+                          <p className="text-xs font-extrabold text-indigo-600 dark:text-indigo-400 mt-1">
+                            {topStudent.totalNet} Net • {topStudent.score} Puan
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{topStudent.fullName}</p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {topStudent.grade} • {topStudent.track}
-                        </p>
-                        <p className="text-xs font-extrabold text-indigo-600 dark:text-indigo-400 mt-1">
-                          {topStudent.totalNet} Net • {topStudent.score} Puan
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Sıralama Tablosu */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                        <th className="py-3.5 px-4">Sıra</th>
-                        <th className="py-3.5 px-4">Değişim</th>
-                        <th className="py-3.5 px-4">Öğrenci Adı</th>
-                        <th className="py-3.5 px-4">Sınıf / Alan</th>
-                        <th className="py-3.5 px-4 text-center">Türkçe</th>
-                        <th className="py-3.5 px-4 text-center">Mat</th>
-                        <th className="py-3.5 px-4 text-center">Fen</th>
-                        <th className="py-3.5 px-4 text-center">Sosyal</th>
-                        <th className="py-3.5 px-4 text-right">Toplam Net</th>
-                        <th className="py-3.5 px-4 text-right">TYT Puanı</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
-                      {fullLeaderboard.map((row) => {
-                        const diff = row.previousRank - row.rank;
-                        return (
-                          <tr
-                            key={row.id}
-                            className={`transition ${
-                              row.isCurrentUser
-                                ? 'bg-indigo-50/80 font-semibold border-y-2 border-indigo-300'
-                                : 'hover:bg-slate-50 dark:bg-slate-950/80'
-                            }`}
-                          >
-                            <td className="py-3.5 px-4 font-extrabold text-slate-900 dark:text-slate-100">#{row.rank}</td>
-                            <td className="py-3.5 px-4">
-                              {diff > 0 ? (
-                                <span className="inline-flex items-center text-emerald-600 font-bold">
-                                  <ArrowUpRight className="w-3.5 h-3.5" /> {diff}
-                                </span>
-                              ) : diff < 0 ? (
-                                <span className="inline-flex items-center text-rose-600 font-bold">
-                                  <ArrowDownRight className="w-3.5 h-3.5" /> {Math.abs(diff)}
-                                </span>
-                              ) : (
-                                <span className="text-slate-400">-</span>
-                              )}
-                            </td>
-                            <td className="py-3.5 px-4">
-                              <div className="flex items-center gap-2">
-                                <span className="text-slate-900 dark:text-slate-100 font-bold">{row.fullName}</span>
-                                {row.isCurrentUser && (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-600 text-white">
-                                    SEN
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400">
-                              {row.grade} • {row.track}
-                            </td>
-                            <td className="py-3.5 px-4 text-center text-slate-700">{row.turkceNet}</td>
-                            <td className="py-3.5 px-4 text-center text-slate-700">{row.matNet}</td>
-                            <td className="py-3.5 px-4 text-center text-slate-700">{row.fenNet}</td>
-                            <td className="py-3.5 px-4 text-center text-slate-700">{row.sosyalNet}</td>
-                            <td className="py-3.5 px-4 text-right font-extrabold text-indigo-700">
-                              {row.totalNet}
-                            </td>
-                            <td className="py-3.5 px-4 text-right font-bold text-slate-800 dark:text-slate-200">{row.score}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                    );
+                  })}
                 </div>
+              )}
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+                {fullLeaderboard.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400">
+                    {leaderboard.length === 0
+                      ? 'Henüz kurum geneli sıralama oluşturulacak bir deneme sınavı değerlendirilmedi.'
+                      : 'Arama kriterine uygun öğrenci bulunamadı.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                          <th className="py-3.5 px-4">Sıra</th>
+                          <th className="py-3.5 px-4">Değişim</th>
+                          <th className="py-3.5 px-4">Öğrenci Adı</th>
+                          <th className="py-3.5 px-4">Sınıf / Alan</th>
+                          <th className="py-3.5 px-4 text-center">
+                            {leaderboardExamType === 'AYT' ? 'AYT Mat' : 'Türkçe'}
+                          </th>
+                          <th className="py-3.5 px-4 text-center">
+                            {leaderboardExamType === 'AYT' ? 'Fizik' : 'Mat'}
+                          </th>
+                          <th className="py-3.5 px-4 text-center">
+                            {leaderboardExamType === 'AYT' ? 'Kimya' : 'Fen'}
+                          </th>
+                          <th className="py-3.5 px-4 text-center">
+                            {leaderboardExamType === 'AYT' ? 'Biyoloji' : 'Sosyal'}
+                          </th>
+                          <th className="py-3.5 px-4 text-right">Toplam Net</th>
+                          <th className="py-3.5 px-4 text-right">{leaderboardExamType} Puanı</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                        {fullLeaderboard.map((row) => {
+                          const diff = row.previousRank - row.rank;
+                          return (
+                            <tr
+                              key={row.id}
+                              className={`transition ${
+                                row.isCurrentUser
+                                  ? 'bg-indigo-50/80 dark:bg-indigo-950/40 font-semibold border-y-2 border-indigo-300 dark:border-indigo-700'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-950/80'
+                              }`}
+                            >
+                              <td className="py-3.5 px-4 font-extrabold text-slate-900 dark:text-slate-100">
+                                #{row.rank}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                {diff > 0 ? (
+                                  <span className="inline-flex items-center text-emerald-600 font-bold">
+                                    <ArrowUpRight className="w-3.5 h-3.5" /> {diff}
+                                  </span>
+                                ) : diff < 0 ? (
+                                  <span className="inline-flex items-center text-rose-600 font-bold">
+                                    <ArrowDownRight className="w-3.5 h-3.5" /> {Math.abs(diff)}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">-</span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-slate-900 dark:text-slate-100 font-bold">
+                                    {row.fullName}
+                                  </span>
+                                  {row.isCurrentUser && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-600 text-white">
+                                      SEN
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-4 text-slate-500 dark:text-slate-400">
+                                {row.grade} • {row.track}
+                              </td>
+                              <td className="py-3.5 px-4 text-center text-slate-700 dark:text-slate-300">
+                                {row.turkceNet}
+                              </td>
+                              <td className="py-3.5 px-4 text-center text-slate-700 dark:text-slate-300">
+                                {row.matNet}
+                              </td>
+                              <td className="py-3.5 px-4 text-center text-slate-700 dark:text-slate-300">
+                                {row.fenNet}
+                              </td>
+                              <td className="py-3.5 px-4 text-center text-slate-700 dark:text-slate-300">
+                                {row.sosyalNet}
+                              </td>
+                              <td className="py-3.5 px-4 text-right font-extrabold text-indigo-700 dark:text-indigo-400">
+                                {row.totalNet}
+                              </td>
+                              <td className="py-3.5 px-4 text-right font-bold text-slate-800 dark:text-slate-200">
+                                {row.score}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2064,109 +2677,132 @@ useEffect(() => {
              ========================================== */}
           {activeTab === 'analysis' && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Sol 2 Kolon: Konu Bazlı Hata Isı Haritası */}
               <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Yanlış Konu Analizi & Kazanım Matrisi</h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Son denemelerde en çok net kaybettiğin konular</p>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      Yanlış Konu Analizi & Kazanım Matrisi
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Denemelerde çözdüğün sorulara göre kazanım başarı dağılımın
+                    </p>
                   </div>
 
                   <select
                     value={topicSubjectFilter}
                     onChange={(e) => setTopicSubjectFilter(e.target.value)}
-                    className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white dark:bg-slate-900 focus:outline-none"
+                    className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold bg-white dark:bg-slate-900 focus:outline-none"
                   >
-                    <option value="Tümü">Tüm Dersler</option>
-                    <option value="Matematik">Matematik</option>
-                    <option value="Türkçe">Türkçe</option>
-                    <option value="Fizik">Fizik</option>
-                    <option value="Kimya">Kimya</option>
-                    <option value="Biyoloji">Biyoloji</option>
+                    {topicSubjectOptions.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub === 'Tümü' ? 'Tüm Dersler' : sub}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                        <th className="py-3 px-3">Ders / Konu</th>
-                        <th className="py-3 px-3 text-center">Doğru</th>
-                        <th className="py-3 px-3 text-center">Yanlış</th>
-                        <th className="py-3 px-3 text-center">Boş</th>
-                        <th className="py-3 px-3 text-center">Durum</th>
-                        <th className="py-3 px-3 text-right">Aksiyon</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs">
-                      {filteredTopics.map((item) => {
-                        const isAdded = studyTasks.some((t) => t.topic.includes(item.topic));
-                        const { status } = getTopicStatusAndDuration(item.correct, item.wrong, item.empty);
-                        return (
-                          <tr key={item.id} className="hover:bg-slate-50 dark:bg-slate-950/70">
-                            <td className="py-3.5 px-3">
-                              <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 block">{item.subject}</span>
-                              <span className="font-semibold text-slate-800 dark:text-slate-200">{item.topic}</span>
-                            </td>
-                            <td className="py-3.5 px-3 text-center font-bold text-emerald-600">{item.correct}</td>
-                            <td className="py-3.5 px-3 text-center font-bold text-rose-600">{item.wrong}</td>
-                            <td className="py-3.5 px-3 text-center text-slate-500 dark:text-slate-400">{item.empty}</td>
-                            <td className="py-3.5 px-3 text-center">
-                              <span
-                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                                  status === 'Kritik'
-                                    ? 'bg-rose-100 text-rose-700'
-                                    : status === 'Orta'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald-100 text-emerald-700'
-                                }`}
-                              >
-                                {status}
-                              </span>
-                            </td>
-                            <td className="py-3.5 px-3 text-right">
-                              <button
-                                onClick={() => handleAddStudyTask(item)}
-                                disabled={isAdded}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                                  isAdded
-                                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-default'
-                                    : 'bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white'
-                                }`}
-                              >
-                                {isAdded ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5" /> Eklendi
-                                  </>
-                                ) : (
-                                  <>
-                                    <Plus className="w-3.5 h-3.5" /> Plana Ekle
-                                  </>
-                                )}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                  
-                </div>
+                {filteredTopics.length === 0 ? (
+                  <div className="p-8 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                    Konu analizi oluşturulabilmesi için değerlendirilmiş en az 1 deneme sınavınız bulunmalıdır.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                          <th className="py-3 px-3">Ders / Konu</th>
+                          <th className="py-3 px-3 text-center">Doğru</th>
+                          <th className="py-3 px-3 text-center">Yanlış</th>
+                          <th className="py-3 px-3 text-center">Boş</th>
+                          <th className="py-3 px-3 text-center">Durum</th>
+                          <th className="py-3 px-3 text-right">Aksiyon</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                        {filteredTopics.map((item) => {
+                          const isAdded = studyTasks.some((t) => t.topic === item.topic);
+                          const { status } = getTopicStatusAndDuration(
+                            item.correct,
+                            item.wrong,
+                            item.empty
+                          );
+                          return (
+                            <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-950/70">
+                              <td className="py-3.5 px-3">
+                                <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 block">
+                                  {item.subject}
+                                </span>
+                                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                  {item.topic}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 text-center font-bold text-emerald-600">
+                                {item.correct}
+                              </td>
+                              <td className="py-3.5 px-3 text-center font-bold text-rose-600">
+                                {item.wrong}
+                              </td>
+                              <td className="py-3.5 px-3 text-center text-slate-500 dark:text-slate-400">
+                                {item.empty}
+                              </td>
+                              <td className="py-3.5 px-3 text-center">
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                    status === 'Kritik'
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : status === 'Orta'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
+                                  {status}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 text-right">
+                                <button
+                                  onClick={() => handleAddStudyTask(item)}
+                                  disabled={isAdded}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                                    isAdded
+                                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-default'
+                                      : 'bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-600 text-indigo-700 dark:text-indigo-300 hover:text-white'
+                                  }`}
+                                >
+                                  {isAdded ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" /> Eklendi
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus className="w-3.5 h-3.5" /> Plana Ekle
+                                    </>
+                                  )}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
-              {/* Sağ Kolon: Haftalık Akıllı Çalışma Planım */}
+              {/* Sağ Kolon: Haftalık Akıllı Çalışma Planım (SQL Server Bağlı) */}
               <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-2 mb-1">
                     <Target className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Haftalık Çalışma Planım</h2>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      Haftalık Çalışma Planım
+                    </h2>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
                     Yanlış yaptığın konuları tek tıkla haftalık etüt listene ekleyip takip et.
                   </p>
 
                   {studyTasks.length === 0 ? (
-                    <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 text-xs text-slate-400">
+                    <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-400">
                       Henüz çalışma planına konu eklemedin. Sol tablodan eksik konularını ekleyebilirsin.
                     </div>
                   ) : (
@@ -2176,8 +2812,8 @@ useEffect(() => {
                           key={task.id}
                           className={`p-3.5 rounded-xl border transition flex items-start justify-between gap-3 ${
                             task.completed
-                              ? 'bg-slate-50 dark:bg-slate-950 border-slate-200/60 opacity-70'
-                              : 'bg-indigo-50/40 border-indigo-100'
+                              ? 'bg-slate-50 dark:bg-slate-950 border-slate-200/60 dark:border-slate-800 opacity-70'
+                              : 'bg-indigo-50/40 dark:bg-indigo-950/30 border-indigo-100 dark:border-indigo-900/50'
                           }`}
                         >
                           <button
@@ -2188,7 +2824,7 @@ useEffect(() => {
                               className={`mt-0.5 w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
                                 task.completed
                                   ? 'bg-emerald-500 border-emerald-500 text-white'
-                                  : 'border-slate-300 bg-white dark:bg-slate-900'
+                                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
                               }`}
                             >
                               {task.completed && <Check className="w-3 h-3" />}
@@ -2199,7 +2835,9 @@ useEffect(() => {
                               </span>
                               <span
                                 className={`text-xs font-semibold ${
-                                  task.completed ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-200'
+                                  task.completed
+                                    ? 'line-through text-slate-400'
+                                    : 'text-slate-800 dark:text-slate-200'
                                 }`}
                               >
                                 {task.topic}
@@ -2231,79 +2869,234 @@ useEffect(() => {
           )}
 
           {/* ==========================================
-              REHBERLİK & RANDEVULARIM SEKMESİ
+              SAYFA 5: REHBERLİK & RANDEVULARIM SEKMESİ
              ========================================== */}
           {activeTab === 'guidance' && (
-            <div className="space-y-6">
-              <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                      Planlanmış Rehberlik Görüşmelerim
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Kurum rehberlik servisi ve öğretmenleriniz tarafından oluşturulan birebir görüşme takvimi.
-                    </p>
-                  </div>
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 shrink-0">
-                    <Calendar className="w-4 h-4" />
-                    {notifications.filter((n) => n.badge === 'REHBERLİK').length} Aktif Randevu
-                  </span>
-                </div>
-
-                <div className="mt-5 space-y-3">
-                  {notifications.filter((n) => n.badge === 'REHBERLİK').length === 0 ? (
-                    <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 text-center">
-                      <Calendar className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
-                      <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                        Henüz planlanmış bir rehberlik randevunuz bulunmuyor.
-                      </p>
-                      <p className="text-[11px] text-slate-400 mt-1">
-                        Öğretmeniniz yeni bir görüşme oluşturduğunda tarih ve saat bilgisi burada görünecektir.
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <div className="lg:col-span-2 space-y-6">
+                <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        Planlanmış Rehberlik Görüşmelerim
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Kurum rehberlik servisi ve öğretmenleriniz tarafından oluşturulan birebir görüşme takvimi.
                       </p>
                     </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 shrink-0">
+                      <Calendar className="w-4 h-4" />
+                      {plannedMeetings.length} Aktif Randevu
+                    </span>
+                  </div>
+
+                  <div className="mt-5 space-y-3">
+                    {plannedMeetings.length === 0 ? (
+                      <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 text-center">
+                        <Calendar className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
+                        <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                          Henüz planlanmış bir rehberlik randevunuz bulunmuyor.
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          Öğretmeniniz yeni bir görüşme oluşturduğunda tarih ve saat bilgisi burada görünecektir.
+                        </p>
+                      </div>
+                    ) : (
+                      plannedMeetings.map((item) => {
+                        const isConfirmed = confirmedGuidanceKeys.includes(item.key);
+                        return (
+                          <div
+                            key={item.key}
+                            className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                                  {item.badge}
+                                </span>
+                                <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                                  {item.schedule}
+                                </span>
+                              </div>
+                              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                {item.title}
+                              </h3>
+                              <p className="text-xs text-slate-600 dark:text-slate-400">
+                                {item.message}
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleToggleGuidanceConfirm(item.key)}
+                              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition shrink-0 ${
+                                isConfirmed
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 hover:text-indigo-600'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {isConfirmed ? 'Katılım Onaylandı' : 'Katılımı Onayla'}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                  <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        Birebir Randevu Taleplerim
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Rehberlik servisine ilettiğiniz görüşme taleplerinin durumu
+                      </p>
+                    </div>
+                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      {guidanceRequests.length} Talep
+                    </span>
+                  </div>
+
+                  {guidanceRequests.length === 0 ? (
+                    <p className="mt-4 text-xs text-slate-400 text-center py-4">
+                      Henüz oluşturduğunuz bir randevu talebi yok. Sağdaki formdan yeni talep oluşturabilirsiniz.
+                    </p>
                   ) : (
-                    notifications
-                      .filter((n) => n.badge === 'REHBERLİK')
-                      .map((item) => (
+                    <div className="mt-4 space-y-3">
+                      {guidanceRequests.map((req) => (
                         <div
-                          key={item.id}
-                          className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          key={req.id}
+                          className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
                           <div className="space-y-1">
                             <div className="flex items-center gap-2">
-                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
-                                BİREBİR GÖRÜŞME
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  req.status === 'Onaylandı'
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                    : req.status === 'Reddedildi'
+                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                }`}
+                              >
+                                {req.status}
                               </span>
                               <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                                {item.schedule}
+                                {req.preferredSchedule}
                               </span>
                             </div>
-                            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                              {item.title}
-                            </h3>
-                            <p className="text-xs text-slate-600 dark:text-slate-400">
-                              {item.message}
+                            <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                              {req.topic}
                             </p>
+                            {req.note && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {req.note}
+                              </p>
+                            )}
                           </div>
 
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
-                            Planlandı
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteGuidanceRequest(req.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition self-start sm:self-center"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            İptal Et
+                          </button>
                         </div>
-                      ))
+                      ))}
+                    </div>
                   )}
                 </div>
               </div>
+
+              <form
+                onSubmit={handleCreateGuidanceRequest}
+                className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4 h-fit"
+              >
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                    <Plus className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Randevu Talebi Oluştur
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Eğitim koçunuzla birebir görüşme planlayın
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Görüşme Konusu
+                  </label>
+                  <select
+                    value={guidanceForm.topic}
+                    onChange={(e) => setGuidanceForm({ ...guidanceForm, topic: e.target.value })}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="Deneme Net Analizi & Ders Programı">
+                      Deneme Net Analizi & Ders Programı
+                    </option>
+                    <option value="Konu Eksiği & Etüt Planlaması">
+                      Konu Eksiği & Etüt Planlaması
+                    </option>
+                    <option value="Sınav Kaygısı & Motivasyon">Sınav Kaygısı & Motivasyon</option>
+                    <option value="Hedef Üniversite & Bölüm Danışmanlığı">
+                      Hedef Üniversite & Bölüm Danışmanlığı
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Tercih Edilen Gün & Saat *
+                  </label>
+                  <input
+                    type="text"
+                    value={guidanceForm.preferredSchedule}
+                    onChange={(e) =>
+                      setGuidanceForm({ ...guidanceForm, preferredSchedule: e.target.value })
+                    }
+                    placeholder="Örn: Cuma • 15:30"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Kısa Not (İsteğe Bağlı)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={guidanceForm.note}
+                    onChange={(e) => setGuidanceForm({ ...guidanceForm, note: e.target.value })}
+                    placeholder="Görüşmek istediğiniz ders veya konu detayını yazabilirsiniz..."
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 resize-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-1.5"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  Randevu Talebi Gönder
+                </button>
+              </form>
             </div>
           )}
 
           {/* ==========================================
-              SAYFA 5: PROFİL & AYARLAR
+              SAYFA 6: PROFİL & AYARLAR
              ========================================== */}
           {activeTab === 'Settings' && (
             <div className="space-y-6">
-              {/* Kayıt Başarılı / Hata Bildirim Bandı */}
               {settingsFeedback && (
                 <div
                   className={`p-4 rounded-2xl border text-xs font-semibold flex items-center justify-between ${
@@ -2313,14 +3106,16 @@ useEffect(() => {
                   }`}
                 >
                   <span>{settingsFeedback.text}</span>
-                  <button onClick={() => setSettingsFeedback(null)} className="opacity-70 hover:opacity-100">
+                  <button
+                    onClick={() => setSettingsFeedback(null)}
+                    className="opacity-70 hover:opacity-100"
+                  >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               )}
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* Sol 2 Kolon: Kişisel & Akademik Bilgiler Formu */}
                 <form
                   onSubmit={handleSaveSettings}
                   className="lg:col-span-2 bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-6"
@@ -2341,7 +3136,6 @@ useEffect(() => {
                     </div>
                   </div>
 
-                  {/* Kişisel Bilgiler */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -2350,7 +3144,9 @@ useEffect(() => {
                       <input
                         type="text"
                         value={settingsForm.fullName}
-                        onChange={(e) => setSettingsForm({ ...settingsForm, fullName: e.target.value })}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, fullName: e.target.value })
+                        }
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
                       />
                     </div>
@@ -2395,7 +3191,6 @@ useEffect(() => {
                     </div>
                   </div>
 
-                  {/* Akademik & Hedef Bilgileri */}
                   <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">
                       Sınıf, Bölüm ve Hedef Ayarları
@@ -2403,33 +3198,43 @@ useEffect(() => {
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                            Sınıf Düzeyi
-                          </label>
-                          <input
-                            type="text"
-                            value={currentUser.grade}
-                            disabled
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
-                          />
-                        </div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Sınıf Düzeyi
+                        </label>
+                        <input
+                          type="text"
+                          value={currentUser.grade}
+                          disabled
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                        />
                       </div>
 
                       <div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                            Bölüm / Alan
-                          </label>
-                          <input
-                            type="text"
-                            value={currentUser.track}
-                            disabled
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
-                          />
-                        </div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Bölüm / Alan
+                        </label>
+                        <input
+                          type="text"
+                          value={currentUser.track}
+                          disabled
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                        />
                       </div>
 
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Kayıtlı Şube
+                        </label>
+                        <input
+                          type="text"
+                          value={currentUser.classroom}
+                          disabled
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                           Hedef TYT Neti (Maks. 120)
@@ -2441,23 +3246,34 @@ useEffect(() => {
                           max={120}
                           value={settingsForm.targetNet}
                           onChange={(e) =>
-                            setSettingsForm({ ...settingsForm, targetNet: parseFloat(e.target.value) })
+                            setSettingsForm({
+                              ...settingsForm,
+                              targetNet: parseFloat(e.target.value),
+                            })
                           }
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none focus:border-indigo-500"
                         />
                       </div>
-                    </div>
 
-                    <div className="mt-4">
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                        Kayıtlı Şube
-                      </label>
-                      <input
-                        type="text"
-                        value={currentUser.classroom}
-                        disabled
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/70 text-sm font-bold text-slate-500 dark:text-slate-400 cursor-not-allowed"
-                      />
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                          Hedef AYT Neti (Maks. 80)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.25"
+                          min={1}
+                          max={80}
+                          value={settingsForm.targetNetAyt}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              targetNetAyt: parseFloat(e.target.value),
+                            })
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
                     </div>
 
                     <div className="mt-4">
@@ -2468,13 +3284,14 @@ useEffect(() => {
                         type="text"
                         placeholder="Örn: İTÜ - Bilgisayar Mühendisliği"
                         value={settingsForm.targetUniversity}
-                        onChange={(e) => setSettingsForm({ ...settingsForm, targetUniversity: e.target.value })}
+                        onChange={(e) =>
+                          setSettingsForm({ ...settingsForm, targetUniversity: e.target.value })
+                        }
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
                       />
                     </div>
                   </div>
 
-                  {/* Gizlilik ve Bildirim Tercihleri */}
                   <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                       <Shield className="w-3.5 h-3.5" /> Gizlilik ve Bildirim Tercihleri
@@ -2493,7 +3310,10 @@ useEffect(() => {
                         type="checkbox"
                         checked={settingsForm.hideNameInRanking}
                         onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, hideNameInRanking: e.target.checked })
+                          setSettingsForm({
+                            ...settingsForm,
+                            hideNameInRanking: e.target.checked,
+                          })
                         }
                         className="w-4 h-4 accent-indigo-600 rounded"
                       />
@@ -2512,7 +3332,10 @@ useEffect(() => {
                         type="checkbox"
                         checked={settingsForm.examNotifications}
                         onChange={(e) =>
-                          setSettingsForm({ ...settingsForm, examNotifications: e.target.checked })
+                          setSettingsForm({
+                            ...settingsForm,
+                            examNotifications: e.target.checked,
+                          })
                         }
                         className="w-4 h-4 accent-indigo-600 rounded"
                       />
@@ -2522,7 +3345,8 @@ useEffect(() => {
                   <div className="pt-2 flex justify-end">
                     <button
                       type="submit"
-                      className={`px-5 py-2.5 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2 ${
+                      disabled={savingSettings}
+                      className={`px-5 py-2.5 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2 disabled:opacity-60 ${
                         settingsSaved
                           ? 'bg-emerald-600 shadow-sm'
                           : 'bg-indigo-600 hover:bg-indigo-700'
@@ -2536,7 +3360,7 @@ useEffect(() => {
                       ) : (
                         <>
                           <Save className="w-4 h-4" />
-                          Değişiklikleri Kaydet
+                          {savingSettings ? 'Kaydediliyor...' : 'Değişiklikleri Kaydet'}
                         </>
                       )}
                     </button>
@@ -2545,7 +3369,6 @@ useEffect(() => {
 
                 {/* Sağ Kolon: Canlı Profil Kartı Önizlemesi & Şifre Değiştirme */}
                 <div className="space-y-6">
-                {/* Canlı Kart Önizlemesi */}
                   <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">
                       Öğrenci Kimlik Kartı
@@ -2567,23 +3390,32 @@ useEffect(() => {
                           {settingsForm.targetUniversity || 'Hedef Üniversite Belirtilmedi'}
                         </p>
                       </div>
-                      <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <span className="text-slate-500 dark:text-slate-400">Hedef TYT Neti:</span>
-                        <span className="font-extrabold text-sm text-indigo-600 dark:text-indigo-400">
-                          {settingsForm.targetNet} Net
-                        </span>
+                      <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500 dark:text-slate-400">Hedef TYT Neti:</span>
+                          <span className="font-extrabold text-sm text-indigo-600 dark:text-indigo-400">
+                            {settingsForm.targetNet} Net
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500 dark:text-slate-400">Hedef AYT Neti:</span>
+                          <span className="font-extrabold text-sm text-indigo-600 dark:text-indigo-400">
+                            {settingsForm.targetNetAyt} Net
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
 
-                  {/* Şifre Güncelleme Formu */}
                   <form
                     onSubmit={handlePasswordUpdate}
                     className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4"
                   >
                     <div className="flex items-center gap-2">
                       <Lock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Şifre Değiştir</h3>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        Şifre Değiştir
+                      </h3>
                     </div>
 
                     <div>
@@ -2593,7 +3425,9 @@ useEffect(() => {
                       <input
                         type="password"
                         value={passwordForm.current}
-                        onChange={(e) => setPasswordForm({ ...passwordForm, current: e.target.value })}
+                        onChange={(e) =>
+                          setPasswordForm({ ...passwordForm, current: e.target.value })
+                        }
                         placeholder="••••••••"
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
                       />
@@ -2619,7 +3453,9 @@ useEffect(() => {
                       <input
                         type="password"
                         value={passwordForm.confirm}
-                        onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })}
+                        onChange={(e) =>
+                          setPasswordForm({ ...passwordForm, confirm: e.target.value })
+                        }
                         placeholder="••••••••"
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
                       />
@@ -2627,7 +3463,8 @@ useEffect(() => {
 
                     <button
                       type="submit"
-                      className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2 ${
+                      disabled={savingPassword}
+                      className={`w-full py-2.5 px-4 text-white font-semibold rounded-xl text-xs transition flex items-center justify-center gap-2 disabled:opacity-60 ${
                         passwordSaved
                           ? 'bg-emerald-600 shadow-sm'
                           : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700'
@@ -2638,6 +3475,8 @@ useEffect(() => {
                           <CheckCircle2 className="w-4 h-4" />
                           Şifre Kaydedildi
                         </>
+                      ) : savingPassword ? (
+                        'Güncelleniyor...'
                       ) : (
                         'Şifreyi Güncelle'
                       )}
@@ -2648,40 +3487,36 @@ useEffect(() => {
             </div>
           )}
         </main>
+
         {toast && (
-        <div
-          className={`fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100%-2.5rem)] p-4 rounded-2xl border shadow-xl text-xs font-semibold flex items-center justify-between gap-3 transition-all ${
-            toast.type === 'success'
-              ? 'bg-emerald-600 border-emerald-500 text-white'
-              : 'bg-rose-600 border-rose-500 text-white'
-          }`}
-        >
-          <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{toast.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            className="p-1 rounded-lg hover:bg-white/20 transition shrink-0"
+          <div
+            className={`fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100%-2.5rem)] p-4 rounded-2xl border shadow-xl text-xs font-semibold flex items-center justify-between gap-3 transition-all ${
+              toast.type === 'success'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-rose-600 border-rose-500 text-white'
+            }`}
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{toast.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="p-1 rounded-lg hover:bg-white/20 transition shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
 
-          
-
-      
-
       {/* ==========================================
-          6. DİJİTAL OPTİK KARNE MODALI (POP-UP)
+          5. DİJİTAL OPTİK KARNE MODALI (POP-UP)
          ========================================== */}
       {selectedExamModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl overflow-hidden">
-            {/* Modal Üst Başlık */}
             <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <div className="flex items-center gap-2">
@@ -2690,7 +3525,9 @@ useEffect(() => {
                   </span>
                   <span className="text-xs text-slate-400">{selectedExamModal.date}</span>
                 </div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 mt-1">{selectedExamModal.title}</h3>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 mt-1">
+                  {selectedExamModal.title}
+                </h3>
               </div>
               <button
                 onClick={() => setSelectedExamModal(null)}
@@ -2700,18 +3537,16 @@ useEffect(() => {
               </button>
             </div>
 
-            {/* Modal İçerik */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-5">
-              {/* Ders Filtre Butonları */}
               <div className="flex flex-wrap items-center gap-2">
-                {['Tümü', 'Türkçe', 'Matematik', 'Fen Bilimleri', 'Sosyal Bilimler'].map((sub) => (
+                {['Tümü', ...selectedExamModal.subjects.map((s) => s.name)].map((sub) => (
                   <button
                     key={sub}
                     onClick={() => setModalSubjectFilter(sub)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                       modalSubjectFilter === sub
                         ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 hover:bg-slate-200'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
                     }`}
                   >
                     {sub}
@@ -2720,15 +3555,14 @@ useEffect(() => {
               </div>
 
               {selectedExamModal.questions.length === 0 ? (
-                <div className="p-8 text-center rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 text-xs text-slate-500 dark:text-slate-400">
-                  Bu sınav için örnek soru dökümü henüz yüklenmemiş. <strong>Deneme #12</strong> veya{' '}
-                  <strong>Deneme #11</strong> kartından detaylı optik dökümünü inceleyebilirsiniz.
+                <div className="p-8 text-center rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                  Bu sınav için soru bazlı optik döküm henüz bulunmuyor.
                 </div>
               ) : (
                 <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800 rounded-xl">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 text-slate-500 dark:text-slate-400 font-bold uppercase text-[11px]">
+                      <tr className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold uppercase text-[11px]">
                         <th className="py-3 px-4">Soru</th>
                         <th className="py-3 px-4">Ders</th>
                         <th className="py-3 px-4">Kazanım / Konu</th>
@@ -2737,7 +3571,7 @@ useEffect(() => {
                         <th className="py-3 px-4 text-right">Sonuç</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {selectedExamModal.questions
                         .filter(
                           (q) => modalSubjectFilter === 'Tümü' || q.subject === modalSubjectFilter
@@ -2745,15 +3579,21 @@ useEffect(() => {
                         .map((q) => (
                           <tr
                             key={q.questionNo}
-                            className={q.status === 'wrong' ? 'bg-rose-50/40' : ''}
+                            className={q.status === 'wrong' ? 'bg-rose-50/40 dark:bg-rose-950/20' : ''}
                           >
-                            <td className="py-3 px-4 font-bold text-slate-700">#{q.questionNo}</td>
-                            <td className="py-3 px-4 text-slate-500 dark:text-slate-400">{q.subject}</td>
-                            <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200">{q.topic}</td>
+                            <td className="py-3 px-4 font-bold text-slate-700 dark:text-slate-300">
+                              #{q.questionNo}
+                            </td>
+                            <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
+                              {q.subject}
+                            </td>
+                            <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200">
+                              {q.topic}
+                            </td>
                             <td className="py-3 px-4 text-center font-mono font-bold text-slate-800 dark:text-slate-200">
                               {q.studentAnswer}
                             </td>
-                            <td className="py-3 px-4 text-center font-mono font-bold text-emerald-700">
+                            <td className="py-3 px-4 text-center font-mono font-bold text-emerald-700 dark:text-emerald-400">
                               {q.correctAnswer}
                             </td>
                             <td className="py-3 px-4 text-right">
@@ -2781,7 +3621,6 @@ useEffect(() => {
               )}
             </div>
 
-            {/* Modal Alt Kısım */}
             <div className="p-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                 <AlertTriangle className="w-4 h-4 text-slate-500 dark:text-amber-500" />

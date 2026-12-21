@@ -15,9 +15,14 @@ public class User
     public string? Grade { get; set; }
     public string? Track { get; set; }
     public decimal? TargetNet { get; set; } = 95.00m;
+    public decimal? TargetNetAyt { get; set; }
 
     public string? Branch { get; set; }
     public string? OfficeRoom { get; set; }
+    public string? Phone { get; set; }
+    public string? TargetUniversity { get; set; }
+    public bool HideNameInRanking { get; set; } = false;
+    public bool ExamNotifications { get; set; } = true;
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 

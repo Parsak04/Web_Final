@@ -15,6 +15,8 @@ public class AppDbContext : DbContext
     public DbSet<ExamQuestionDetail> ExamQuestionDetails => Set<ExamQuestionDetail>();
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<GuidanceAppointment> GuidanceAppointments => Set<GuidanceAppointment>();
+    public DbSet<StudyTask> StudyTasks => Set<StudyTask>();
+    public DbSet<GuidanceRequest> GuidanceRequests => Set<GuidanceRequest>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

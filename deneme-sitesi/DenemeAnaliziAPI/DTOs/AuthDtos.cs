@@ -43,6 +43,7 @@ public class RegisterDto
     // Öğretmen kaydında dolacak alanlar
     public string? Branch { get; set; }
     public string? OfficeRoom { get; set; }
+    public decimal? TargetNetAyt { get; set; }
 }
 
 // 3. Giriş veya kayıt başarılı olduğunda API'den React'e dönecek güvenli yanıt paketi
@@ -62,4 +63,10 @@ public class AuthResponseDto
 
     public string? Branch { get; set; }
     public string? OfficeRoom { get; set; }
+
+    public string? Phone { get; set; }
+    public string? TargetUniversity { get; set; }
+    public bool HideNameInRanking { get; set; }
+    public bool ExamNotifications { get; set; }
+    public decimal? TargetNetAyt { get; set; }
 }
